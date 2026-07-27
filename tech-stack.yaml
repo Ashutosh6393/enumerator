@@ -13,8 +13,8 @@
 # Rule 4 is the one that matters. An agent quietly adding a dependency is how a
 # stack becomes four state libraries and two date libraries.
 
-version: 2
-updated: 2026-07-18
+version: 3
+updated: 2026-07-27
 
 # ---------------------------------------------------------------------------
 # Principles
@@ -31,7 +31,7 @@ principles:
       - Licensing, cost, or data residency rules the dependency out.
     checklist_before_adding:
       - Already in the monorepo? Check packages/* and the lockfile.
-      - Does Bun, Elysia, or Next already do this?
+      - Does Bun, Next, or Postgres already do this?
       - Weekly downloads, last commit, open-issue ratio, bundle size, ships types?
       - Does it work under Bun, not just Node?
       - Is it in this file? If not, ask the user first.
@@ -63,8 +63,12 @@ foundation:
     tool: Turborepo
     config: turbo.json
     layout:
-      apps/server: Web server.
-      apps/web: Frontend.
+      apps/web: >-
+        Next.js app. Serves everything over HTTP: dashboard, auth, site management,
+        the event ingest route, and the tracking script. See ADR-005.
+      apps/worker: >-
+        Background processes with no HTTP surface: ingest drain, aggregator
+        (sessions then rollups), and daily maintenance.
       packages/: Shared packages.
     rules:
       - Every task (build, lint, test, typecheck) runs through `turbo run`.
@@ -95,27 +99,40 @@ foundation:
       - Test names describe behaviour, not implementation.
 
 # ---------------------------------------------------------------------------
-# Server (apps/server) — include what the project needs
+# Server — HTTP lives in apps/web, background work in apps/worker
 # ---------------------------------------------------------------------------
 server:
   framework:
-    name: Elysia.js
+    name: Next.js route handlers
     required: true
+    adr: docs/adr/005-single-app-thin-ingest-route.md
+    note: >-
+      There is no separate HTTP server. Elysia.js was the previous entry here and was
+      removed by ADR-005: a second web framework would mean two deployments before the
+      product has a user, and the isolation it would buy is deferred rather than needed.
+      Do not reintroduce one without superseding ADR-005.
     rules:
-      - One plugin per domain; group routes with plugins.
-      - Errors flow through a single onError handler with a consistent shape.
+      - Errors flow through a single handler with a consistent shape.
+      - Server-side logic lives under the tree below, not inline in route handlers.
     folder_structure:
-      root: apps/server/src
+      root: apps/web/src/server
       tree:
         controllers/: HTTP only — parse, call service, shape response. No business logic.
         services/: Business logic and orchestration. No SQL, no req/res.
         repository/: All database access. Only layer that imports the DB client.
         middlewares/: Auth guards, rate limiting, logging, request context.
-        lib/: Cross-cutting — redis client, queue setup, logger, env parsing.
-        routes/: Route registration wiring controllers into the Elysia app.
+        lib/: Cross-cutting — redis client, logger, env parsing.
       dependency_rule: >-
-        routes -> controllers -> services -> repository. Never skip a layer downward
-        (a controller must not touch the repository) and never call upward.
+        route handler -> controllers -> services -> repository. Never skip a layer
+        downward (a controller must not touch the repository) and never call upward.
+    ingest_exception:
+      applies_to: the event ingest route
+      adr: docs/adr/005-single-app-thin-ingest-route.md
+      rule: >-
+        Deliberately exempt from the layering above. It is a layer of one and may import
+        only the Redis client, the hashing function, and the in-memory site-ID cache. It
+        never touches Postgres on the request path. This is what keeps extracting it into
+        its own service a copy rather than a rewrite. Do not "fix" it into compliance.
 
   database:
     when: The project persists anything.
@@ -130,6 +147,25 @@ server:
     note: >-
       "Prisma Postgres" and Neon are separate hosted products. Confirm which one is
       authoritative per environment before wiring connection strings.
+    raw_sql_exception:
+      applies_to: the events pipeline only — raw event storage and partition management
+      adr: docs/adr/010-partitioned-raw-events-retention.md
+      why: >-
+        Prisma's schema language cannot express `partition by range`, has no API for the
+        runtime `create table ... partition of` the maintenance job needs, and its
+        createMany does not cover conflict-ignoring bulk insert against a partitioned
+        parent with a composite key. Three requirements of ADR-010 and ADR-004 are simply
+        outside the ORM.
+      rules:
+        - Users, sites, sessions and the daily_* rollups stay ordinary Prisma models.
+          The exception covers raw_events and its partitions, nothing else.
+        - The partitioned table is created by a hand-written SQL migration. This is a NEW
+          migration file — the rule against editing an APPLIED migration still stands.
+        - Partition DDL and bulk event insert use Prisma's raw query API, so there is one
+          client, one connection pool, and one migration history.
+        - Raw SQL stays inside the repository layer. No raw query outside it, ever.
+        - Raw SQL is not type-checked. Every such query needs a test against a real test
+          database, because the type system will not catch a mistake here.
 
   auth:
     when: The project has user accounts.
@@ -148,6 +184,19 @@ server:
       - Namespace every key: <app>:<domain>:<id>.
       - Every cache key gets an explicit TTL.
 
+  rate_limiting:
+    when: Any unauthenticated, email-sending, or otherwise expensive endpoint.
+    engine: Redis
+    requires: [redis]
+    adr: docs/adr/008-public-site-id-origin-check.md
+    rules:
+      - Counters live in Redis. It is already on the ingest hot path, so this adds no
+        second store and no new dependency.
+      - The ingest endpoint is limited per site ID AND per IP. The public site ID is
+        forgeable, so a per-site limit alone caps nothing.
+      - Limit checks run before hashing or enqueueing, so abuse costs us the least.
+      - A rate-limited ingest request still returns 204 with no body. See ADR-004.
+
   task_queue:
     when: The project has background or deferred work.
     tool: BullMQ
@@ -156,6 +205,12 @@ server:
       - Workers are separate processes, never inline in the request path.
       - Job payloads are Zod-validated on enqueue AND on process.
       - Jobs must be idempotent. Set attempts and backoff explicitly.
+    not_for_the_event_buffer: >-
+      ADR-004 buffers ingest events on a plain Redis list with a companion processing
+      list, not on BullMQ. An event is not a job: there is no per-item retry policy, no
+      result, and no completion event, and BullMQ's per-job bookkeeping is the wrong
+      shape at millions of events a day. BullMQ remains the tool for actual scheduled
+      and deferred work.
 
 # ---------------------------------------------------------------------------
 # Web (apps/web)
@@ -213,7 +268,6 @@ undecided:
   - feature flags
   - CI/CD provider
   - hosting / deploy target
-  - rate limiting strategy
   - i18n
 
 # ---------------------------------------------------------------------------
