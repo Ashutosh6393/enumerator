@@ -1,7 +1,7 @@
 # ADR-005: One application for now, with a thin ingest route that imports nothing
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §6.10, §7.2, §7.3
 

@@ -1,7 +1,7 @@
 # ADR-006: Serve the dashboard from pre-calculated rollups, and keep the raw events too
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §6.5, §8.4, §9.5
 

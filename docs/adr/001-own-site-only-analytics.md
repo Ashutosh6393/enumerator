@@ -1,7 +1,7 @@
 # ADR-001: Analytics for sites the user owns, not arbitrary URLs
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §4, §6.1
 

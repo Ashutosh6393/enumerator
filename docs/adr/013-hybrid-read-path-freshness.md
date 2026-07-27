@@ -1,7 +1,7 @@
 # ADR-013: Serve history from rollups, today from raw events, and "right now" from Redis
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §6.12, §10.2
 

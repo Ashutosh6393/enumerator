@@ -1,7 +1,7 @@
 # ADR-003: Build on Postgres now, in a shape that can move to ClickHouse later
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §6.3, §13, §15
 
