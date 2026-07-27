@@ -11,12 +11,11 @@ described here.
 - **Also implements:** [ADR-005](../../docs/adr/005-single-app-thin-ingest-route.md) (thin route),
   [ADR-002](../../docs/adr/002-cookieless-daily-visitor-hash.md) (visitor hash),
   [ADR-008](../../docs/adr/008-public-site-id-origin-check.md) (attribution, origin, rate limits),
-  [ADR-010](../../docs/adr/010-partitioned-raw-events-retention.md) (composite key only)
+  [ADR-010](../../docs/adr/010-partitioned-raw-events-retention.md) (composite key only),
+  [ADR-014](../../docs/adr/014-ioredis-as-the-redis-client.md) (Redis client)
 - **Build order:** step 1 of `docs/adr/README.md` — *"prove the pipe"*
-- **Status:** draft
-- **Approved by:** — on —
-
-> Implementation does not start until Status is `approved`.
+- **Status:** approved
+- **Approved by:** Ashutosh on 2026-07-27
 
 ---
 
@@ -207,7 +206,7 @@ Buy-vs-build checks made:
 |---|---|
 | Event ID generation | `crypto.randomUUID()` — in every target browser. No library. |
 | Hashing | `node:crypto` `createHash('sha256')`. No library. |
-| Redis client | **Not named in `tech-stack.yaml`.** Open question — do not pick silently. |
+| Redis client | `ioredis` — [ADR-014](../../docs/adr/014-ioredis-as-the-redis-client.md). Explicit connect timeout and bounded retry. |
 | Bulk insert | Prisma raw query API. No second driver (ADR-010 rejected one explicitly). |
 | Queue | A plain Redis list, **not BullMQ** — `tech-stack.yaml` → `not_for_the_event_buffer`. |
 
@@ -219,7 +218,6 @@ Keep this current. It is how PR slices get sized.
 
 | Path | Change | Layer | Slice |
 |---|---|---|---|
-| `apps/web/tsconfig.json` | modify | config | 1 |
 | `packages/shared/package.json` | new | package | 1 |
 | `packages/shared/src/event.ts` | new | schema | 1 |
 | `apps/web/src/server/lib/env.ts` | new | lib | 1 |
@@ -241,9 +239,9 @@ Keep this current. It is how PR slices get sized.
 | `apps/worker/src/drain.ts` | modify | service | 4 |
 | `apps/worker/src/health.ts` | new | lib | 4 |
 
-Excluding tests, each slice must stay within **5–7 files / 500 lines**. Slice 1 is at 8 and is
-the one to watch; `packages/shared/package.json` and `apps/web/tsconfig.json` are config
-one-liners, so the reviewable surface is 6.
+Excluding tests, each slice must stay within **5–7 files / 500 lines**. Slice 1 is at 7 and is
+the one to watch; `packages/shared/package.json` is a config one-liner, so the reviewable
+surface is 6.
 
 ---
 
@@ -254,8 +252,8 @@ Vertical, dependency-ordered, each independently shippable.
 ### Slice 1 — a pageview from a real page lands in Redis
 
 - **Blast radius:** `packages/shared/`, `apps/web/src/server/lib/`, `apps/web/src/app/api/e/`,
-  `apps/web/public/s.js`, `apps/web/tsconfig.json`. **Nothing under `packages/db`,
-  `apps/worker`, or `apps/web/src/app/(anything else)`.**
+  `apps/web/public/s.js`. **Nothing under `packages/db`, `apps/worker`, or
+  `apps/web/src/app/(anything else)`.**
 - **Acceptance:** put the script tag on a local page, load it, and `LLEN` on the Redis queue
   list goes from 0 to 1. The entry contains a visitor hash, a server-stamped `receivedAt`, and
   no IP anywhere in it.
@@ -351,24 +349,38 @@ listed here, there is no test for it, and it does not get built.
 
 ---
 
-## Open questions
+## Resolved questions
 
-Resolve before Status becomes `approved`. Unanswered questions here are the most common cause
-of a blocked task later.
+All five answered by Ashutosh on 2026-07-27, at the spec gate.
 
-- [ ] **Which Redis client?** Not named in `tech-stack.yaml`, and its own rule 4 says stop and
-  ask. Options: Bun's built-in `Bun.redis` (zero dependencies, but only available when the
-  process actually runs under Bun — needs confirming for the Next.js server, not just the
-  worker) or `ioredis` (works everywhere, one dependency). Whichever wins is added to
-  `tech-stack.yaml` in the same PR. — **owner:** Ashutosh
-- [ ] **Ingest endpoint path.** Proposing `/api/e`. `/s.js` is fixed by ADR-008; the endpoint
-  is not, and the ad-blocker consequence is real. — **owner:** Ashutosh
-- [ ] **IP-to-country database.** `CONTEXT.md` lists it as an external dependency but nothing
-  chooses one. Proposal: stub `country` to `null` here and pick the database when the
-  dashboard needs the breakdown (build step 6). — **owner:** Ashutosh
-- [ ] **Where does the worker run in development?** `hosting / deploy target` is `undecided`.
-  Proposal: `bun run --watch` locally, deployment deferred. — **owner:** Ashutosh
-- [ ] **Pre-existing breakage:** `apps/web/tsconfig.json` extends
-  `@codewalk/typescript-config/nextjs.json`, but the package is named
-  `@enumerator/typescript-config`. Typecheck cannot pass until this is fixed. It predates this
-  spec. Fix it as task 1 here, or as a separate `fix:` commit first? — **owner:** Ashutosh
+- [x] **Which Redis client?** `ioredis`. `Bun.redis` would have cost no dependency but only
+  exists when the process runs under Bun, and whether the Next.js server does is unconfirmed —
+  an ambiguous client on the ingest hot path is worse than one dependency. Recorded as
+  [ADR-014](../../docs/adr/014-ioredis-as-the-redis-client.md); `tech-stack.yaml` is at
+  version 4.
+- [x] **Ingest endpoint path.** `/api/e`. No dictionary word for a blocker's filter rule to
+  match, and the same register as `/s.js`. What it means is documented where the route lives,
+  since the name cannot carry it.
+- [x] **IP-to-country database.** Stubbed. `country` is written as `null` and no database is
+  chosen. The column exists from slice 3; nothing reads it before build step 6, by which point
+  hosting is decided and a host-provided header (`x-vercel-ip-country`, `CF-IPCountry`) may
+  remove the need for a database entirely.
+- [x] **Where does the worker run?** Development: `bun run --watch`, wired as `apps/worker`'s
+  `dev` script so `turbo run dev` starts it alongside Next. **Production is deliberately
+  deferred and must be revisited during implementation** — see the note on task 13 in
+  `implementation.md`. It is not a blocker, but it is not free either: if the worker becomes a
+  cron invocation rather than a persistent loop, task 17's backoff means something different.
+- [x] **Pre-existing config breakage.** Fixed ahead of this spec in its own commit — the
+  tsconfig `extends` name, the missing workspace dependency, and the `check-types` / `typecheck`
+  task-name mismatch that hid both. `apps/web` now typechecks under `strict`.
+
+## Known environment problem
+
+**`turbo run <anything>` cannot execute on the current machine.** A Windows Application Control
+policy blocks `node_modules/.bun/@turbo+windows-64@2.10.7/.../turbo.exe`, so every task routed
+through Turborepo fails with `spawn UNKNOWN`. `bun x tsc --noEmit` inside `apps/web` works.
+
+This predates the spec and is a machine policy, not a repo defect, but it means the "before you
+finish" checks in `CLAUDE.md` cannot run as written. Resolve it — or agree a per-workspace
+fallback such as `bun run --filter '*' <task>` — before slice 1 is called done, because
+otherwise no slice can be verified the way the workflow requires.

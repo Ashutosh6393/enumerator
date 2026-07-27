@@ -8,11 +8,9 @@ Update it after every task. Never batch updates.
 - **Status:** not-started
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** none
+- **Current task:** none — task 1 is ready to start
 
-> `design.md` Status is still `draft`. **Do not start task 1 until it is `approved` and the
-> five open questions are answered** — task 2 cannot be written without knowing which Redis
-> client to use.
+> `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
 ---
 
@@ -38,29 +36,36 @@ In dependency order. Each task must be independently testable and map to test ID
 
 | # | Task | Depends on | Tests | Slice | State | Attempts | Commit |
 |---|---|---|---|---|---|---|---|
-| 1 | Fix `apps/web/tsconfig.json` to extend `@enumerator/typescript-config`; confirm `bun run typecheck` runs | — | — | 1 | `pending` | 0/3 | — |
-| 2 | `packages/shared`: `IngestEventSchema` and `BufferedEventSchema`, strict, types via `z.infer` | 1 | T-07, T-09 | 1 | `pending` | 0/3 | — |
-| 3 | `apps/web/src/server/lib/env.ts`: Zod env parsed at boot — Redis URL, daily salt, site ID, expected origin | 1 | — | 1 | `pending` | 0/3 | — |
-| 4 | `apps/web/src/server/lib/redis.ts`: the one shared client, namespaced keys | 3 | — | 1 | `pending` | 0/3 | — |
-| 5 | `apps/web/src/server/lib/visitor-hash.ts`: pure `(salt, ip, ua, siteId) → hash` | 3 | T-01, T-02, T-03 | 1 | `pending` | 0/3 | — |
-| 6 | `apps/web/src/app/api/e/route.ts`: size cap → parse → hash → RPUSH → 204. Read the Next 16 docs first | 2, 4, 5 | T-04, T-05, T-06, T-07, T-08, T-09 | 1 | `pending` | 0/3 | — |
-| 7 | `apps/web/public/s.js`: pageview only, `crypto.randomUUID()`, never throws into the console | 6 | — | 1 | `pending` | 0/3 | — |
-| 8 | `apps/web/src/server/lib/origin.ts`: normalise and compare a domain | 1 | T-11, T-13 | 2 | `pending` | 0/3 | — |
-| 9 | `apps/web/src/server/lib/site-cache.ts`: env-backed lookup behind a `resolveSite(siteId)` seam | 3 | T-10 | 2 | `pending` | 0/3 | — |
-| 10 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 4 | T-14, T-15 | 2 | `pending` | 0/3 | — |
-| 11 | Wire checks 3–5 into the route in ADR-008's order | 6, 8, 9, 10 | T-10, T-12, T-14, T-15, T-16 | 2 | `pending` | 0/3 | — |
-| 12 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 11 | T-17 | 2 | `pending` | 0/3 | — |
-| 13 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | 1 | T-23 | 3 | `pending` | 0/3 | — |
-| 14 | `apps/worker`: package scaffold, env schema, entry point, workspace registration | 13 | — | 3 | `pending` | 0/3 | — |
-| 15 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 13, 14 | T-18, T-19, T-23 | 3 | `pending` | 0/3 | — |
-| 16 | `apps/worker/src/drain.ts`: LMOVE ≤100 to processing, insert, LREM. Re-validate the payload on process | 15 | T-18, T-19, T-21 | 3 | `pending` | 0/3 | — |
-| 17 | Recover orphaned processing entries on worker start | 16 | T-20 | 4 | `pending` | 0/3 | — |
-| 18 | Retry with growing delay when Postgres is unreachable; leave entries recoverable | 16 | T-22 | 4 | `pending` | 0/3 | — |
-| 19 | `apps/worker/src/health.ts`: expose and log queue depth | 16 | T-24 | 4 | `pending` | 0/3 | — |
+| 1 | `packages/shared`: `IngestEventSchema` and `BufferedEventSchema`, strict, types via `z.infer` | — | T-07, T-09 | 1 | `pending` | 0/3 | — |
+| 2 | `apps/web/src/server/lib/env.ts`: Zod env parsed at boot — Redis URL, daily salt, site ID, expected origin | — | — | 1 | `pending` | 0/3 | — |
+| 3 | `apps/web/src/server/lib/redis.ts`: the one shared `ioredis` client, explicit connect timeout and bounded retry, namespaced keys | 2 | — | 1 | `pending` | 0/3 | — |
+| 4 | `apps/web/src/server/lib/visitor-hash.ts`: pure `(salt, ip, ua, siteId) → hash` | 2 | T-01, T-02, T-03 | 1 | `pending` | 0/3 | — |
+| 5 | `apps/web/src/app/api/e/route.ts`: size cap → parse → hash → RPUSH → 204. Read the Next 16 docs first | 1, 3, 4 | T-04, T-05, T-06, T-07, T-08, T-09 | 1 | `pending` | 0/3 | — |
+| 6 | `apps/web/public/s.js`: pageview only, POST to `/api/e`, `crypto.randomUUID()`, never throws into the console | 5 | — | 1 | `pending` | 0/3 | — |
+| 7 | `apps/web/src/server/lib/origin.ts`: normalise and compare a domain | — | T-11, T-13 | 2 | `pending` | 0/3 | — |
+| 8 | `apps/web/src/server/lib/site-cache.ts`: env-backed lookup behind a `resolveSite(siteId)` seam | 2 | T-10 | 2 | `pending` | 0/3 | — |
+| 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3 | T-14, T-15 | 2 | `pending` | 0/3 | — |
+| 10 | Wire checks 3–5 into the route in ADR-008's order | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `pending` | 0/3 | — |
+| 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2 | `pending` | 0/3 | — |
+| 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `pending` | 0/3 | — |
+| 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `pending` | 0/3 | — |
+| 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19, T-23 | 3 | `pending` | 0/3 | — |
+| 15 | `apps/worker/src/drain.ts`: LMOVE ≤100 to processing, insert, LREM. Re-validate the payload on process | 14 | T-18, T-19, T-21 | 3 | `pending` | 0/3 | — |
+| 16 | Recover orphaned processing entries on worker start | 15 | T-20 | 4 | `pending` | 0/3 | — |
+| 17 | Retry with growing delay when Postgres is unreachable; leave entries recoverable | 15 | T-22 | 4 | `pending` | 0/3 | — |
+| 18 | `apps/worker/src/health.ts`: expose and log queue depth | 15 | T-24 | 4 | `pending` | 0/3 | — |
 
-**Task 6 is the one to watch.** It carries six test IDs and touches the Next.js API most
-likely to differ from training data. If it needs a third attempt, split it — parse-and-respond
-first, hash-and-enqueue second — rather than spending the budget.
+**Task 5 is the one to watch.** It carries six test IDs and touches the Next.js API most likely
+to differ from training data. If it needs a third attempt, split it — parse-and-respond first,
+hash-and-enqueue second — rather than spending the budget.
+
+**Task 13 carries a deferred decision.** The `dev` script is settled (`bun run --watch` under
+`turbo run dev`). **Where the worker runs in production is not, and must be raised when this
+task is reached** rather than assumed. `hosting / deploy target` is `undecided` in
+`tech-stack.yaml`, and the answer changes task 17: a persistent polling loop wants growing
+backoff, whereas a cron-invoked drain wants the invocation to exit and the schedule to be the
+retry. Build task 13 for the persistent-loop shape, flag it, and do not let the deferral pass
+silently into task 17.
 
 ### Attempt budget
 
@@ -85,10 +90,10 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 
 | Slice | Contains | Files | State | PR |
 |---|---|---|---|---|
-| 1 | Tasks 1–7 — script, route, hash, Redis push | 8 | `pending` | — |
-| 2 | Tasks 8–12 — origin, site cache, rate limit, import check | 5 | `pending` | — |
-| 3 | Tasks 13–16 — Prisma, worker, bulk insert, drain | 6 | `pending` | — |
-| 4 | Tasks 17–19 — crash recovery, retry, queue depth | 2 | `pending` | — |
+| 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `pending` | — |
+| 2 | Tasks 7–11 — origin, site cache, rate limit, import check | 5 | `pending` | — |
+| 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `pending` | — |
+| 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
 
 **Slice 1 ships a public unauthenticated endpoint with no rate limit.** It must not be
 deployed anywhere reachable until slice 2 lands. See the risk table in `design.md` — the
@@ -119,9 +124,16 @@ Newest first. Keep entries short — this is a handoff, not a diary.
 
 ### 2026-07-27
 
-- **Done:** spec scaffolded. ADRs 001–013 accepted. Branch `feat/buffered-ingest` created.
-- **State:** `design.md` is `draft`, awaiting human approval of the slice plan and the five
-  open questions.
-- **Next:** answer the open questions, set `design.md` Status to `approved`, then task 1.
-- **Watch out for:** `apps/web/tsconfig.json` extends `@codewalk/typescript-config`, which
-  does not exist — typecheck is broken before any of this starts. That is task 1.
+- **Done:** spec scaffolded and approved. ADRs 001–013 accepted; ADR-014 added for the Redis
+  client. `tech-stack.yaml` at version 4. Config breakage fixed in `4241eb3` — the old task 1
+  is gone and every task renumbered down by one.
+- **State:** `design.md` is `approved`, all five open questions resolved. Nothing started.
+- **Next:** task 1 — `packages/shared` schemas. Test agent writes the failing test first.
+- **Watch out for:**
+  - **`turbo run` is broken on this machine.** A Windows Application Control policy blocks
+    `turbo.exe` (`spawn UNKNOWN`). `bun x tsc --noEmit` inside a workspace works. No slice can
+    be verified through turbo until this is resolved or a fallback is agreed.
+  - `apps/web` is Next.js 16 and `apps/web/AGENTS.md` warns it differs from training data.
+    Read `node_modules/next/dist/docs/` before task 5, not after it fails.
+  - `received_at` is stamped by the route, never the worker. See `design.md` — it is the
+    difference between at-least-once delivery and at-least-once counting.
