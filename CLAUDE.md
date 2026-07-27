@@ -47,12 +47,9 @@ Do **not** read these upfront. Read the one that matches what you are about to d
 <!-- BEGIN GENERATED: workspaces -->
 ```
 apps/
-  docs/
   web/
 packages/
-  eslint-config/
   typescript-config/
-  ui/
 ```
 <!-- END GENERATED: workspaces -->
 
