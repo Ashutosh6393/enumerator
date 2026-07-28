@@ -1,7 +1,7 @@
 # ADR-004: Buffer events in Redis and write to Postgres in batches
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §6.4, §9.2, §9.3, §12
 

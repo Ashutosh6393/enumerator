@@ -1,7 +1,7 @@
 # ADR-002: Identify visitors with a rotating daily hash, not a cookie
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §6.2, §17.1
 

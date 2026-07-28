@@ -1,7 +1,7 @@
 # ADR-012: Defer custom events to a later version, and cut share count entirely
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §6.8, §14
 

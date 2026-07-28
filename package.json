@@ -13,6 +13,7 @@
     "prepare": "bash .claude/hooks/install-git-hooks.sh"
   },
   "devDependencies": {
+    "@types/bun": "^1.3.14",
     "prettier": "^3.7.4",
     "turbo": "^2.10.7",
     "typescript": "5.9.2"

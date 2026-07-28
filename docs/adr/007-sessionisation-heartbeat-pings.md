@@ -1,7 +1,7 @@
 # ADR-007: Reconstruct sessions server-side on a 30-minute gap, and measure time with heartbeat pings
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §6.6, §9.1, §9.4
 

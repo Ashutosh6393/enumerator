@@ -1,7 +1,7 @@
 # ADR-010: Partition raw events by day and drop partitions after 60 days
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §6.13, §8.2, §9.6, §12
 

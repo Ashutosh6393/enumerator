@@ -1,7 +1,7 @@
 # ADR-009: Detect bots with a user-agent list and basic signals, and flag them rather than drop them
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §6.9
 

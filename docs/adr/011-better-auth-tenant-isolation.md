@@ -1,7 +1,7 @@
 # ADR-011: Use Better Auth with our own Postgres, and enforce tenant isolation through one resolver
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §6.11, §8.1, §11.3
 

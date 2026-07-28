@@ -1,0 +1,26 @@
+import { createHash } from "node:crypto";
+
+/**
+ * Derives a per-visitor identifier from IP + user agent + site, salted with a
+ * daily-rotating value (ADR-002). The salt is the only thing that changes day
+ * to day, so once it rotates, today's and yesterday's hashes for the same
+ * visitor are unrelated and cannot be linked to each other — that's what
+ * makes this cookieless approach privacy-preserving. The IP itself never
+ * appears in the output; only its digest does.
+ *
+ * Pure function: the salt is passed in by the caller (see getDailySalt in
+ * env.ts), not read here, so this stays testable without env/Redis/a clock.
+ */
+export function visitorHash(
+  salt: string,
+  ip: string,
+  userAgent: string,
+  siteId: string,
+): string {
+  // NUL never appears in a salt, IP, user agent, or site ID, so it can't be
+  // used to shift bytes across the delimiter and collide two distinct
+  // input tuples into the same digest.
+  return createHash("sha256")
+    .update([salt, ip, userAgent, siteId].join("\0"))
+    .digest("hex");
+}

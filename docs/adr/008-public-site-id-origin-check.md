@@ -1,7 +1,7 @@
 # ADR-008: Attribute events with a public site ID, defended by origin checking and rate limits
 
 - **Date:** 2026-07-27
-- **Status:** proposed
+- **Status:** accepted
 - **Deciders:** Ashutosh
 - **Source:** `docs/system-design.md` §6.7, §9.2, §11.4
 

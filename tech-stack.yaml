@@ -13,7 +13,7 @@
 # Rule 4 is the one that matters. An agent quietly adding a dependency is how a
 # stack becomes four state libraries and two date libraries.
 
-version: 3
+version: 4
 updated: 2026-07-27
 
 # ---------------------------------------------------------------------------
@@ -179,10 +179,19 @@ server:
   cache_kv_pubsub:
     when: You need caching, rate limiting, pub/sub, or a queue backend.
     engine: Redis
+    client: ioredis
+    adr: docs/adr/014-ioredis-as-the-redis-client.md
+    note: >-
+      Bun's built-in Bun.redis would cost no dependency, but it only exists when the
+      process runs under Bun, and whether the Next.js server does is unconfirmed. One
+      client that works under both runtimes beats two clients or an ambiguous one on the
+      path every customer's traffic crosses. Supersede ADR-014 to change this.
     rules:
       - One shared client in lib/redis.ts. Do not construct clients ad hoc.
       - Namespace every key: <app>:<domain>:<id>.
       - Every cache key gets an explicit TTL.
+      - Set connect timeout and retry explicitly. Redis being down must fail fast on the
+        ingest path, never hold a browser request open. See ADR-004.
 
   rate_limiting:
     when: Any unauthenticated, email-sending, or otherwise expensive endpoint.

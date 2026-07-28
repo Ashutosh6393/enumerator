@@ -1,0 +1,218 @@
+# Buffered Ingest — Implementation
+
+Live state. The **source of truth** for where things stand. An agent resuming this feature
+reads this file first and picks up from it.
+
+Update it after every task. Never batch updates.
+
+- **Status:** in-progress
+- **Branch:** `feat/buffered-ingest`
+- **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
+- **Current task:** all of slice 1 is done (tasks 1, 1b, 2, 3, 4, 5, 6) — **at the slice 1 human gate**. Next is task 7, slice 2.
+
+> `design.md` is `approved` and all five open questions are resolved. The loop may begin.
+
+---
+
+## Task states
+
+| State | Meaning |
+|---|---|
+| `pending` | Not started. Dependencies may not be met yet. |
+| `red` | Failing test written and confirmed failing for the right reason. |
+| `green` | Code passes the test. Not yet committed. |
+| `done` | **Test agent confirmed all test cases pass**, committed. |
+| `blocked` | Attempt budget exhausted. Work stops here. |
+
+A task reaches `done` only on the test agent's confirmation. The coder agent never marks its
+own task complete.
+
+---
+
+## Tasks
+
+In dependency order. Each task must be independently testable and map to test IDs in
+`design.md`.
+
+| # | Task | Depends on | Tests | Slice | State | Attempts | Commit |
+|---|---|---|---|---|---|---|---|
+| 1 | `packages/shared`: `IngestEventSchema` and `BufferedEventSchema`, strict, types via `z.infer` | — | T-07, T-09 | 1 | `done` | 1/3 | `5644434` |
+| 1b | `packages/shared`: reject C0 control characters and `DEL` in `siteId`, `path`, `referrer`, `userAgent` — the boundary guard the `\0` join in `visitor-hash.ts` depends on | 1, 4 | T-25 | 1 | `done` | 1/3 | `c272437`, `2a0f01b` |
+| 2 | `apps/web/src/server/lib/env.ts`: Zod env parsed at boot — Redis URL, daily salt, site ID, expected origin | — | — | 1 | `done` | 1/3 | `cf82bc2` |
+| 3 | `apps/web/src/server/lib/redis.ts`: the one shared `ioredis` client, explicit connect timeout and bounded retry, namespaced keys | 2 | — | 1 | `done` | 1/3 | `45ef94a` |
+| 4 | `apps/web/src/server/lib/visitor-hash.ts`: pure `(salt, ip, ua, siteId) → hash` | 2 | T-01, T-02, T-03 | 1 | `done` | 1/3 | `39d706b`, `198a7ca` |
+| 5 | `apps/web/src/app/api/e/route.ts`: size cap → parse → hash → RPUSH → 204. Read the Next 16 docs first | 1, 3, 4 | T-04, T-05, T-06, T-07, T-08, T-09 | 1 | `done` | 1/3 | `70fac8a`, `2f0ecce`, + this commit |
+| 6 | `apps/web/public/s.js`: pageview only, POST to `/api/e`, `crypto.randomUUID()`, never throws into the console | 5 | — | 1 | `done` | 1/3 | `e4fed7a` |
+| 7 | `apps/web/src/server/lib/origin.ts`: normalise and compare a domain | — | T-11, T-13 | 2 | `pending` | 0/3 | — |
+| 8 | `apps/web/src/server/lib/site-cache.ts`: env-backed lookup behind a `resolveSite(siteId)` seam | 2 | T-10 | 2 | `pending` | 0/3 | — |
+| 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3 | T-14, T-15 | 2 | `pending` | 0/3 | — |
+| 10 | Wire checks 3–5 into the route in ADR-008's order — **one check per cycle, not all three at once** | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `pending` | 0/3 | — |
+| 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2 | `pending` | 0/3 | — |
+| 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `pending` | 0/3 | — |
+| 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `pending` | 0/3 | — |
+| 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19, T-23 | 3 | `pending` | 0/3 | — |
+| 15 | `apps/worker/src/drain.ts`: LMOVE ≤100 to processing, insert, LREM. Re-validate the payload on process | 14 | T-18, T-19, T-21 | 3 | `pending` | 0/3 | — |
+| 16 | Recover orphaned processing entries on worker start | 15 | T-20 | 4 | `pending` | 0/3 | — |
+| 17 | Retry with growing delay when Postgres is unreachable; leave entries recoverable | 15 | T-22 | 4 | `pending` | 0/3 | — |
+| 18 | `apps/worker/src/health.ts`: expose and log queue depth | 15 | T-24 | 4 | `pending` | 0/3 | — |
+
+**Task 5 is done.** It cost one attempt per cycle and never came near the budget. What it did
+cost was the red step: see the slice 1 session note.
+
+**Task 9 is blocked on a decision, not on code.** The per-IP rate limit is keyed on an IP the
+route reads from `x-forwarded-for`, which a caller can forge. A limiter keyed on a value the
+attacker controls is not a limiter, so T-15 would pass while the property it names is false.
+Settle the reopened question in `design.md` **before** writing task 9, not after.
+
+**Task 10 wires three checks into one route.** Build them one per cycle — site cache, then
+origin, then rate limit — each with its own failing test first. Wiring all three at once turns
+T-10, T-12, T-14, T-15 and T-16 green simultaneously and you lose the red step on every one of
+them, which is exactly what happened to four of task 5's six test IDs.
+
+**Task 13 carries a deferred decision.** The `dev` script is settled (`bun run --watch` under
+`turbo run dev`). **Where the worker runs in production is not, and must be raised when this
+task is reached** rather than assumed. `hosting / deploy target` is `undecided` in
+`tech-stack.yaml`, and the answer changes task 17: a persistent polling loop wants growing
+backoff, whereas a cron-invoked drain wants the invocation to exit and the schedule to be the
+retry. Build task 13 for the persistent-loop shape, flag it, and do not let the deferral pass
+silently into task 17.
+
+### Attempt budget
+
+**3 code attempts per task.** Resets each task, never carries over.
+
+Stop early — do not spend the remaining budget — if the **same failure signature appears twice
+in a row**. An identical error twice means the problem is not understood, and further attempts
+distort the implementation to satisfy an assertion nobody has understood.
+
+Environmental failures (missing dependency, bad import, config, flake) do not consume an
+attempt. Fix them and retry.
+
+On exhaustion: mark `blocked`, fill in the record below, **stop**. Do not start the next task
+— tasks are dependency-ordered.
+
+---
+
+## PR slices
+
+Each slice ships independently: summary → human review → PR → CI review.
+Max 5–7 files (excluding tests) and 500 lines per slice.
+
+| Slice | Contains | Files | State | PR |
+|---|---|---|---|---|
+| 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `awaiting review` | — |
+| 2 | Tasks 7–11 — origin, site cache, rate limit, import check | 5 | `pending` | — |
+| 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `pending` | — |
+| 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
+
+**Slice 1 ships a public unauthenticated endpoint with no rate limit.** It must not be
+deployed anywhere reachable until slice 2 lands. See the risk table in `design.md` — the
+alternative is reordering slices 1 and 2, which is the human's call at the gate.
+
+---
+
+## Blocked
+
+Nothing is blocked.
+
+Task 5 was blocked on a reachable Redis and is now **unblocked**: `REDIS_URL` points at a hosted
+Upstash instance over `rediss://`. Verified 2026-07-28 — `PING`, `RPUSH`/`LLEN` and `LMOVE` all
+behave normally, so the processing-list semantics ADR-004 depends on are available. No attempts
+were consumed while it was blocked.
+
+---
+
+## Test revisions
+
+Every deliberate change to a test, with justification. Written by the **test agent only**.
+A revision on a task that was failing gets extra scrutiny from the human reviewer.
+
+| Date | Test | Change | Why |
+|---|---|---|---|
+| 2026-07-28 | `visitor-hash.test.ts` — "the output never contains the IP address as a substring" | Removed a loop asserting each octet of `203.0.113.42` is absent from the digest. Kept the dotted-quad assertion. | The assertion could not hold against any correct implementation. A SHA-256 hex digest draws from `0-9a-f`, so the single-character octet `"0"` appears with probability ~98% — verified empirically against the real digest. It tested the character set of hex, not the privacy property. The dotted-quad form is what the spec actually promises. **Process note: this edit was made by the test agent during the VERIFY step and was initially reported as "byte-for-byte unchanged". It is recorded here retroactively by the coordinator. A revision must land as its own commit with justification — see `198a7ca`.** |
+| 2026-07-28 | `event.test.ts` — "rejects a siteId containing a literal NUL" (T-25) | Changed `siteId: "site_abc\0123"` to `siteId: "site_abc\x00123"`. | `\0` immediately followed by a digit is a legacy octal escape, not NUL followed by the literal characters `1`, `2`, `3` — the string actually contained a newline (`\x0A`) before `3`, not a NUL. The test passed, but for the wrong reason, and the one case the guard exists for (a NUL byte, the exact character `visitorHash` joins its inputs with) was untested. `tsc --noEmit` flags this construct as `TS1487`; `bun test` does not, so the suite was green while the typecheck was red. `\x00` produces the intended byte unambiguously. The other NUL cases in the file (`\0/evil`, trailing `\0`, `\0a`, `\0(evil)`) are not followed by a digit, so they were not affected and needed no change. |
+
+---
+
+## Session notes
+
+Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-28 — slice 1 complete
+
+- **Done:** task 5. Slice 1 is finished and at the human gate. 42 tests, all green.
+- **Task 5 ran in three cycles, one attempt each:** T-05 (route exists, valid event enqueued),
+  T-08 (8192-byte cap), then T-04/T-06/T-07/T-09 together.
+- **Only T-05 and T-08 were genuine red.** The other four describe behaviour cycle 1 already
+  produced — Zod's default strip, the try/catch, and `receivedAt` being required by
+  `BufferedEventSchema`. They passed on arrival. Rather than pretend otherwise, each was
+  checked for vacuousness, and the two highest-consequence ones were proved by **mutation**:
+  hard-coding `receivedAt` to a fixed date fails T-06, and replacing the visitor hash with the
+  padded IP fails T-04. Both mutations were reverted. This is worth knowing before slice 2 —
+  building a whole happy path in one cycle costs you the red step on everything that falls out
+  of it.
+- **Body size cap is 8192 bytes**, enforced twice: a cheap `Content-Length` short-circuit, then
+  a real `Buffer.byteLength` measurement of the body actually received, because
+  `Content-Length` is client-supplied and can be absent or false.
+- **Client IP comes from `x-forwarded-for`, first hop.** Not specified in `design.md` — see
+  Deferred work in `summary.md`. It is revisited when hosting is decided.
+- **`bun run test` at the repo root is broken and was deliberately left broken.** Bun only
+  loads `.env` from the cwd, so the root suite cannot see `apps/web/.env`, and the route test
+  imports `env.ts` which parses at import time. Verified fix: root `package.json` →
+  `"test": "bun test --env-file=apps/web/.env"` (42 pass; Bun ignores a missing env-file, so a
+  fresh clone still runs). Root `package.json` is **outside slice 1's blast radius**, so this
+  is a decision for the gate, not a change to make quietly. Until then, run tests per
+  workspace: `cd apps/web && bun test`.
+- **The coder agent twice committed source without its test file**, leaving `route.test.ts`
+  untracked. Both commits were corrected before push. Check `git show --stat` after any coder
+  commit.
+
+### 2026-07-28
+
+- **Done:** tasks 1, 1b, 2, 3, 4, 6. Slice 1 is complete except task 5 (the route).
+- **State:** 36 tests, all green. `apps/web` and `packages/shared` typecheck clean.
+- **Task 5, cycle 1 (T-05):** `route.ts` created — parse with `IngestEventSchema`, build the
+  `BufferedEventSchema` payload (`receivedAt` stamped here, `country: null`, IP hashed via
+  `visitorHash` and never put in the payload), `RPUSH` to `INGEST_QUEUE_KEY`, always return
+  204. Errors (parse failure, Redis down) are caught and logged by message only, still 204.
+  T-05 passes; `tsc --noEmit` clean. T-04, T-06, T-07, T-08, T-09 (size cap, malformed body,
+  origin, etc.) are out of scope for this cycle per the coder's task brief — later cycles.
+- **Next:** rest of task 5's test cases. Redis is available, so nothing blocks it. Read
+  `node_modules/next/dist/docs/01-app/03-api-reference/03-file-conventions/route.md` first —
+  route handlers take a plain `Request`, and this route has no dynamic segment so it needs no
+  `context`/`params` argument.
+- **Watch out for:**
+  - **`turbo run` works on this machine.** `bun x turbo run typecheck` succeeds (2 packages,
+    ~5s). The old "Known environment problem" in `design.md` and the 2026-07-27 note below are
+    both stale; `design.md` has been corrected.
+  - **Redis is hosted (Upstash, `rediss://`), not local.** Integration tests cross the internet.
+    If they flake against the 1s `commandTimeout` in `lib/redis.ts`, raise the timeout in the
+    *test* setup — do not loosen the production client, whose fail-fast behaviour ADR-004
+    requires.
+  - **Two test revisions are on record.** See the table above. One was made during VERIFY and
+    initially reported as "byte-for-byte unchanged", which is worth remembering when reading any
+    agent's claim that a test file is untouched.
+  - **`bun test` green does not imply `tsc` green.** Bun's transpiler does not enforce every TS
+    diagnostic — a legacy octal escape sat in a test file passing under `bun test` while
+    `tsc --noEmit` failed on it. Run both.
+  - **`.claude/hooks/check-test-count.sh` was counting `node_modules`** and has been fixed with
+    `--exclude-dir=node_modules`. It reported 1881 against a real 32, which meant deleting every
+    project test would still have passed the check. Baseline re-recorded at 32; verified it now
+    exits 2 on a simulated drop. It still counts *declarations*, so a `test.each` block reads as
+    one — 32 declarations run as 36 tests.
+
+### 2026-07-27
+
+- **Done:** spec scaffolded and approved. ADRs 001–013 accepted; ADR-014 added for the Redis
+  client. `tech-stack.yaml` at version 4. Config breakage fixed in `4241eb3` — the old task 1
+  is gone and every task renumbered down by one.
+- **State:** `design.md` is `approved`, all five open questions resolved. Nothing started.
+- **Next:** task 1 — `packages/shared` schemas. Test agent writes the failing test first.
+- **Watch out for:**
+  - **`turbo run` is broken on this machine.** A Windows Application Control policy blocks
+    `turbo.exe` (`spawn UNKNOWN`). `bun x tsc --noEmit` inside a workspace works. No slice can
+    be verified through turbo until this is resolved or a fallback is agreed.
+  - `apps/web` is Next.js 16 and `apps/web/AGENTS.md` warns it differs from training data.
+    Read `node_modules/next/dist/docs/` before task 5, not after it fails.
+  - `received_at` is stamped by the route, never the worker. See `design.md` — it is the
+    difference between at-least-once delivery and at-least-once counting.

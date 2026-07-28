@@ -69,22 +69,26 @@ not what we know now.}
 
 | # | Title | Status | Date |
 |---|---|---|---|
-| [001](001-own-site-only-analytics.md) | Analytics for sites the user owns, not arbitrary URLs | proposed | 2026-07-27 |
-| [002](002-cookieless-daily-visitor-hash.md) | Identify visitors with a rotating daily hash, not a cookie | proposed | 2026-07-27 |
-| [003](003-postgres-now-clickhouse-later.md) | Build on Postgres now, in a shape that can move to ClickHouse later | proposed | 2026-07-27 |
-| [004](004-buffered-ingest-via-redis.md) | Buffer events in Redis and write to Postgres in batches | proposed | 2026-07-27 |
-| [005](005-single-app-thin-ingest-route.md) | One application for now, with a thin ingest route that imports nothing | proposed | 2026-07-27 |
-| [006](006-rollups-with-retained-raw-events.md) | Serve the dashboard from pre-calculated rollups, and keep the raw events too | proposed | 2026-07-27 |
-| [007](007-sessionisation-heartbeat-pings.md) | Reconstruct sessions server-side on a 30-minute gap, and measure time with heartbeat pings | proposed | 2026-07-27 |
-| [008](008-public-site-id-origin-check.md) | Attribute events with a public site ID, defended by origin checking and rate limits | proposed | 2026-07-27 |
-| [009](009-flag-bots-never-drop.md) | Detect bots with a user-agent list and basic signals, and flag them rather than drop them | proposed | 2026-07-27 |
-| [010](010-partitioned-raw-events-retention.md) | Partition raw events by day and drop partitions after 60 days | proposed | 2026-07-27 |
-| [011](011-better-auth-tenant-isolation.md) | Use Better Auth with our own Postgres, and enforce tenant isolation through one resolver | proposed | 2026-07-27 |
-| [012](012-defer-custom-events-cut-share-count.md) | Defer custom events to a later version, and cut share count entirely | proposed | 2026-07-27 |
-| [013](013-hybrid-read-path-freshness.md) | Serve history from rollups, today from raw events, and "right now" from Redis | proposed | 2026-07-27 |
+| [001](001-own-site-only-analytics.md) | Analytics for sites the user owns, not arbitrary URLs | accepted | 2026-07-27 |
+| [002](002-cookieless-daily-visitor-hash.md) | Identify visitors with a rotating daily hash, not a cookie | accepted | 2026-07-27 |
+| [003](003-postgres-now-clickhouse-later.md) | Build on Postgres now, in a shape that can move to ClickHouse later | accepted | 2026-07-27 |
+| [004](004-buffered-ingest-via-redis.md) | Buffer events in Redis and write to Postgres in batches | accepted | 2026-07-27 |
+| [005](005-single-app-thin-ingest-route.md) | One application for now, with a thin ingest route that imports nothing | accepted | 2026-07-27 |
+| [006](006-rollups-with-retained-raw-events.md) | Serve the dashboard from pre-calculated rollups, and keep the raw events too | accepted | 2026-07-27 |
+| [007](007-sessionisation-heartbeat-pings.md) | Reconstruct sessions server-side on a 30-minute gap, and measure time with heartbeat pings | accepted | 2026-07-27 |
+| [008](008-public-site-id-origin-check.md) | Attribute events with a public site ID, defended by origin checking and rate limits | accepted | 2026-07-27 |
+| [009](009-flag-bots-never-drop.md) | Detect bots with a user-agent list and basic signals, and flag them rather than drop them | accepted | 2026-07-27 |
+| [010](010-partitioned-raw-events-retention.md) | Partition raw events by day and drop partitions after 60 days | accepted | 2026-07-27 |
+| [011](011-better-auth-tenant-isolation.md) | Use Better Auth with our own Postgres, and enforce tenant isolation through one resolver | accepted | 2026-07-27 |
+| [012](012-defer-custom-events-cut-share-count.md) | Defer custom events to a later version, and cut share count entirely | accepted | 2026-07-27 |
+| [013](013-hybrid-read-path-freshness.md) | Serve history from rollups, today from raw events, and "right now" from Redis | accepted | 2026-07-27 |
+| [014](014-ioredis-as-the-redis-client.md) | Use ioredis as the Redis client | accepted | 2026-07-27 |
 
-All thirteen derive from `docs/system-design.md` §6 and were written together, so they share a
+ADRs 001–013 derive from `docs/system-design.md` §6 and were written together, so they share a
 date. Each cites its source sections and is independently supersedable.
+
+ADR-014 came later, from a gap found while specifying build step 1: the stack named Redis but
+never named the client. Expect more of these — a spec is where an unstated decision surfaces.
 
 ## Build order
 
