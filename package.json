@@ -8,6 +8,7 @@
     "format": "biome check --write .",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
+    "check-ingest-imports": "bun run scripts/check-ingest-imports.ts",
     "docs:sync": "bash .claude/hooks/sync-docs.sh",
     "docs:check": "bash .claude/hooks/sync-docs.sh --check",
     "prepare": "bash .claude/hooks/install-git-hooks.sh"
