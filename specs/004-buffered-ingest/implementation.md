@@ -8,7 +8,7 @@ Update it after every task. Never batch updates.
 - **Status:** in-progress
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** tasks 1–4 done — **task 5 is blocked on a reachable Redis** (see Blocked)
+- **Current task:** tasks 1, 1b, 2, 3, 4, 6 done — **task 5 (the route) is the only one left in slice 1**
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -37,7 +37,7 @@ In dependency order. Each task must be independently testable and map to test ID
 | # | Task | Depends on | Tests | Slice | State | Attempts | Commit |
 |---|---|---|---|---|---|---|---|
 | 1 | `packages/shared`: `IngestEventSchema` and `BufferedEventSchema`, strict, types via `z.infer` | — | T-07, T-09 | 1 | `done` | 1/3 | `5644434` |
-| 1b | `packages/shared`: reject C0 control characters and `DEL` in `siteId`, `path`, `referrer`, `userAgent` — the boundary guard the `\0` join in `visitor-hash.ts` depends on | 1, 4 | T-25 | 1 | `pending` | 1/3 | — |
+| 1b | `packages/shared`: reject C0 control characters and `DEL` in `siteId`, `path`, `referrer`, `userAgent` — the boundary guard the `\0` join in `visitor-hash.ts` depends on | 1, 4 | T-25 | 1 | `done` | 1/3 | `c272437`, `2a0f01b` |
 | 2 | `apps/web/src/server/lib/env.ts`: Zod env parsed at boot — Redis URL, daily salt, site ID, expected origin | — | — | 1 | `done` | 1/3 | `cf82bc2` |
 | 3 | `apps/web/src/server/lib/redis.ts`: the one shared `ioredis` client, explicit connect timeout and bounded retry, namespaced keys | 2 | — | 1 | `done` | 1/3 | `45ef94a` |
 | 4 | `apps/web/src/server/lib/visitor-hash.ts`: pure `(salt, ip, ua, siteId) → hash` | 2 | T-01, T-02, T-03 | 1 | `done` | 1/3 | `39d706b`, `198a7ca` |
@@ -131,20 +131,29 @@ Newest first. Keep entries short — this is a handoff, not a diary.
 
 ### 2026-07-28
 
-- **Done:** tasks 1, 2, 3, 4, 6. Slice 1 is complete except task 5 (the route).
-- **State:** 21 tests, all green. `apps/web` and `packages/shared` typecheck clean.
-- **Next:** task 5, once a reachable Redis exists. See **Blocked**.
+- **Done:** tasks 1, 1b, 2, 3, 4, 6. Slice 1 is complete except task 5 (the route).
+- **State:** 36 tests, all green. `apps/web` and `packages/shared` typecheck clean.
+- **Next:** task 5. Redis is available, so nothing blocks it. Read
+  `node_modules/next/dist/docs/01-app/03-api-reference/03-file-conventions/route.md` first —
+  route handlers take a plain `Request`, and this route has no dynamic segment so it needs no
+  `context`/`params` argument.
 - **Watch out for:**
-  - **`turbo run` works on this machine.** `bun x turbo run typecheck` succeeded (1 successful,
-    5.5s). The "Known environment problem" section in `design.md` and the 2026-07-27 note below
-    are **both stale** — `design.md` is an approved document so it was left for the human to
-    correct at the gate rather than edited mid-slice.
-  - A test revision was recorded for `visitor-hash.test.ts`. See **Test revisions** — it was
-    made during VERIFY and initially misreported as no change, which is worth knowing about
-    when reading any future agent's "test file untouched" claim.
-  - `design.md` says `IngestEventSchema` is `.strict()`, but the T-09 row asserts an extra
-    field is *dropped* while the queue entry still exists. Those only reconcile as Zod's
-    default **strip**, which is what was built. Prose vs test table — the test table won.
+  - **`turbo run` works on this machine.** `bun x turbo run typecheck` succeeds (2 packages,
+    ~5s). The old "Known environment problem" in `design.md` and the 2026-07-27 note below are
+    both stale; `design.md` has been corrected.
+  - **Redis is hosted (Upstash, `rediss://`), not local.** Integration tests cross the internet.
+    If they flake against the 1s `commandTimeout` in `lib/redis.ts`, raise the timeout in the
+    *test* setup — do not loosen the production client, whose fail-fast behaviour ADR-004
+    requires.
+  - **Two test revisions are on record.** See the table above. One was made during VERIFY and
+    initially reported as "byte-for-byte unchanged", which is worth remembering when reading any
+    agent's claim that a test file is untouched.
+  - **`bun test` green does not imply `tsc` green.** Bun's transpiler does not enforce every TS
+    diagnostic — a legacy octal escape sat in a test file passing under `bun test` while
+    `tsc --noEmit` failed on it. Run both.
+  - **`.claude/hooks/check-test-count.sh` is unreliable.** It greps `.` with no `node_modules`
+    exclusion, so it reports ~1870 rather than the real 36. A genuine drop of a few tests would
+    be masked by dependency churn. Not fixed — out of the blast radius. See deferred work.
 
 ### 2026-07-27
 
