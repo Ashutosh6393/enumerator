@@ -8,7 +8,7 @@ Update it after every task. Never batch updates.
 - **Status:** in-progress
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** all of slice 1 is done (tasks 1, 1b, 2, 3, 4, 5, 6) — **at the slice 1 human gate**. Next is task 7, slice 2.
+- **Current task:** slice 1 is **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3)). Next is task 7, slice 2 — but read the blocker below first.
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -100,7 +100,7 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 
 | Slice | Contains | Files | State | PR |
 |---|---|---|---|---|
-| 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `awaiting review` | — |
+| 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `merged` | [#3](https://github.com/Ashutosh6393/enumerator/pull/3) |
 | 2 | Tasks 7–11 — origin, site cache, rate limit, import check | 5 | `pending` | — |
 | 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `pending` | — |
 | 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
@@ -113,10 +113,20 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 
 ## Blocked
 
-Nothing is blocked.
+**Task 9 is blocked on a decision, not on code — resolve before starting slice 2.**
 
-Task 5 was blocked on a reachable Redis and is now **unblocked**: `REDIS_URL` points at a hosted
-Upstash instance over `rediss://`. Verified 2026-07-28 — `PING`, `RPUSH`/`LLEN` and `LMOVE` all
+The per-IP rate limit is keyed on an IP the route reads from `x-forwarded-for`, a header the
+caller supplies. With no trusted proxy in front, an attacker rotates it and the limit never
+fires, so T-15 ("caps an IP across site IDs") would pass while the property it names is false.
+
+See the reopened question in `design.md`. It needs an answer — a host-provided header, or a
+trusted-proxy-count rule — before task 9 is written. Tasks 7, 8 and 10 are unaffected and may
+start.
+
+### Resolved earlier
+
+Task 5 was blocked on a reachable Redis and was unblocked before slice 1 shipped. `REDIS_URL`
+points at a hosted Upstash instance over `rediss://`; `PING`, `RPUSH`/`LLEN` and `LMOVE` all
 behave normally, so the processing-list semantics ADR-004 depends on are available. No attempts
 were consumed while it was blocked.
 
