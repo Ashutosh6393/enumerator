@@ -37,6 +37,7 @@ In dependency order. Each task must be independently testable and map to test ID
 | # | Task | Depends on | Tests | Slice | State | Attempts | Commit |
 |---|---|---|---|---|---|---|---|
 | 1 | `packages/shared`: `IngestEventSchema` and `BufferedEventSchema`, strict, types via `z.infer` | — | T-07, T-09 | 1 | `done` | 1/3 | `5644434` |
+| 1b | `packages/shared`: reject C0 control characters and `DEL` in `siteId`, `path`, `referrer`, `userAgent` — the boundary guard the `\0` join in `visitor-hash.ts` depends on | 1, 4 | T-25 | 1 | `pending` | 1/3 | — |
 | 2 | `apps/web/src/server/lib/env.ts`: Zod env parsed at boot — Redis URL, daily salt, site ID, expected origin | — | — | 1 | `done` | 1/3 | `cf82bc2` |
 | 3 | `apps/web/src/server/lib/redis.ts`: the one shared `ioredis` client, explicit connect timeout and bounded retry, namespaced keys | 2 | — | 1 | `done` | 1/3 | `45ef94a` |
 | 4 | `apps/web/src/server/lib/visitor-hash.ts`: pure `(salt, ip, ua, siteId) → hash` | 2 | T-01, T-02, T-03 | 1 | `done` | 1/3 | `39d706b`, `198a7ca` |
@@ -103,20 +104,12 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 
 ## Blocked
 
-**Task 5 (`apps/web/src/app/api/e/route.ts`) — blocked on infrastructure, not on code.**
+Nothing is blocked.
 
-Five of its six test IDs (T-05, T-06, T-07, T-08, T-09) are integration tests that assert on
-Redis queue length. `design.md`'s risk table is explicit that mocking Redis here tests nothing,
-and slice 1's acceptance criterion is `LLEN` going from 0 to 1.
-
-This machine has no reachable Redis: no service on 6379, no Docker, no WSL. `winget` is
-available. **0 attempts consumed** — no code has been written against a failing test, so the
-attempt budget is untouched. This is an environmental block under the budget rules, awaiting a
-human decision on where Redis comes from.
-
-Task 6 was built ahead of task 5 because it has no test IDs and no Redis dependency — the
-script is a standalone browser artefact. Tasks 1–4 and 6 are done; only task 5 remains in
-slice 1.
+Task 5 was blocked on a reachable Redis and is now **unblocked**: `REDIS_URL` points at a hosted
+Upstash instance over `rediss://`. Verified 2026-07-28 — `PING`, `RPUSH`/`LLEN` and `LMOVE` all
+behave normally, so the processing-list semantics ADR-004 depends on are available. No attempts
+were consumed while it was blocked.
 
 ---
 
@@ -128,6 +121,7 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 | Date | Test | Change | Why |
 |---|---|---|---|
 | 2026-07-28 | `visitor-hash.test.ts` — "the output never contains the IP address as a substring" | Removed a loop asserting each octet of `203.0.113.42` is absent from the digest. Kept the dotted-quad assertion. | The assertion could not hold against any correct implementation. A SHA-256 hex digest draws from `0-9a-f`, so the single-character octet `"0"` appears with probability ~98% — verified empirically against the real digest. It tested the character set of hex, not the privacy property. The dotted-quad form is what the spec actually promises. **Process note: this edit was made by the test agent during the VERIFY step and was initially reported as "byte-for-byte unchanged". It is recorded here retroactively by the coordinator. A revision must land as its own commit with justification — see `198a7ca`.** |
+| 2026-07-28 | `event.test.ts` — "rejects a siteId containing a literal NUL" (T-25) | Changed `siteId: "site_abc\0123"` to `siteId: "site_abc\x00123"`. | `\0` immediately followed by a digit is a legacy octal escape, not NUL followed by the literal characters `1`, `2`, `3` — the string actually contained a newline (`\x0A`) before `3`, not a NUL. The test passed, but for the wrong reason, and the one case the guard exists for (a NUL byte, the exact character `visitorHash` joins its inputs with) was untested. `tsc --noEmit` flags this construct as `TS1487`; `bun test` does not, so the suite was green while the typecheck was red. `\x00` produces the intended byte unambiguously. The other NUL cases in the file (`\0/evil`, trailing `\0`, `\0a`, `\0(evil)`) are not followed by a digit, so they were not affected and needed no change. |
 
 ---
 
