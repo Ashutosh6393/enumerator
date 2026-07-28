@@ -48,4 +48,34 @@ describe("POST /api/e", () => {
     const queueLength = await redis.llen(INGEST_QUEUE_KEY);
     expect(queueLength).toBe(1);
   });
+
+  // T-08 — oversized body is rejected before parsing: body over the cap →
+  // POST → 204, queue unchanged, no parse attempted. The body is otherwise
+  // entirely valid (real siteId, UUID eventId, matching origin, no control
+  // characters) — padded past the 8192-byte cap only via the `referrer`
+  // field, printable characters only, so the only possible reason it does
+  // not land on the queue is the size cap itself.
+  test("does not enqueue a request whose body exceeds the size cap", async () => {
+    const oversizedBody = {
+      ...validBody(),
+      referrer: "a".repeat(9000),
+    };
+    const request = new Request("https://example.com/api/e", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: process.env.EXPECTED_ORIGIN ?? "",
+      },
+      body: JSON.stringify(oversizedBody),
+    });
+
+    const response = await POST(request);
+    const responseBody = await response.text();
+
+    expect(response.status).toBe(204);
+    expect(responseBody).toBe("");
+
+    const queueLength = await redis.llen(INGEST_QUEUE_KEY);
+    expect(queueLength).toBe(0);
+  });
 });
