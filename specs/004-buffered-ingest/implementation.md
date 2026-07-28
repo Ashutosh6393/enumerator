@@ -114,7 +114,7 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 |---|---|---|---|---|
 | 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `merged` | [#3](https://github.com/Ashutosh6393/enumerator/pull/3) |
 | 2 | Tasks 7–10b — origin, site cache, client IP, rate limit | 7 | `awaiting review` | — |
-| 2b | Tasks 11, 11b — import graph CI check, stacked on slice 2 (`feat/ingest-import-check`) | 3 | `in-progress` | — |
+| 2b | Tasks 11, 11b — import graph CI check, stacked on slice 2 (`feat/ingest-import-check`) | 3 | `awaiting review` | — |
 | 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `pending` | — |
 | 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
 

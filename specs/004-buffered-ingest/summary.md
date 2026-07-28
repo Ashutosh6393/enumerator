@@ -454,3 +454,164 @@ not start and then silently 204 every request — that's the bug task 10b fixed.
 
 `specs/004-buffered-ingest/CLAUDE.md` is **not** touched on this branch — the deny-list
 decision it records belongs to task 11's resolution, which lives on `feat/ingest-import-check`.
+
+---
+
+# Slice 2b — the ingest route's import graph is now checked
+
+- **Slice:** 2b of 4 (**complete**) · **Branch:** `feat/ingest-import-check`, stacked on
+  `feat/ingest-guards` (slice 2) — review and merge that PR first, this one second.
+- **Spec:** `design.md` · **ADRs touched:** none. This enforces ADR-005's existing rule; no
+  ADR was added or superseded (see "The deny-list decision" below).
+- **Tasks:** 11, 11b — both `done`
+- **Tests:** 69 → 76 declarations (`check-test-count.sh` exit 0, nothing dropped). This
+  branch's own suite: **7 pass, 0 fail** (`scripts/check-ingest-imports.test.ts`). `apps/web`
+  (44 pass) and `packages/shared` (29 pass) are untouched by this diff and unchanged.
+  `bun run docs:check` clean.
+- **Size:** 3 non-test files, 322 lines added / 0 deleted, excluding tests, docs and specs —
+  `scripts/check-ingest-imports.ts` (318), `turbo.json` (+3), root `package.json` (+1). Well
+  inside the 5–7 file / 500-line limit. Full diff including the test file and spec docs is
+  7 files, 593 insertions / 16 deletions.
+
+---
+
+## TL;DR
+
+**ADR-005 says the ingest route must never import Prisma, auth, or the app's inner layers —
+this PR is the first thing that actually checks that, instead of relying on someone
+noticing.** The ADR itself calls that risk out by name: it's *"a discipline, not a
+mechanism — it degrades silently if nobody is watching the imports."* `bun run
+check-ingest-imports` now walks the route's real import graph, transitively, and exits 1
+naming the offending file if anything on the deny-list shows up.
+
+**One caveat before anything else: nothing runs this automatically yet.** See QA below —
+lead with that, it changes how much this PR actually buys.
+
+---
+
+## What changed
+
+| File | Reason |
+|---|---|
+| `scripts/check-ingest-imports.ts` | New. `findForbiddenImports(entryFilePath)` reads the route as source text (never imports or executes it — the route parses env at import time), walks every `import`/`export ... from` specifier transitively, and flags anything matching `@prisma/client`, `prisma`, `better-auth`, `@enumerator/db`, or a path under `packages/db` / `src/server/{controllers,services,repository}`. Also resolves `tsconfig.json` `baseUrl`/`paths` aliases (e.g. `@/*`) to a real file and recurses into it the same way a relative import is followed. Run directly (`if (import.meta.main)`) it prints violations and exits 1, or prints "clean" and exits 0. |
+| `turbo.json` | Registers `//#check-ingest-imports` as an uncached task so `bun x turbo run check-ingest-imports` works. `//` is turbo's name for the root package — the leading `//#` is not a comment, even though it reads like one at a glance. |
+| root `package.json` | Adds the `check-ingest-imports` script turbo.json's task key points at. |
+
+Supporting, not part of the reviewable surface: `scripts/check-ingest-imports.test.ts` (new,
+245 lines — see QA), `specs/004-buffered-ingest/{CLAUDE.md,design.md,implementation.md}`
+(the deny-list decision, T-17's wording, task status).
+
+---
+
+## QA
+
+**Does this actually run anywhere, or does someone have to remember?**
+**Someone has to remember, today.** This repo has no CI: there's no `.github/workflows`
+directory, and `tech-stack.yaml` still lists `CI/CD provider` under `undecided`.
+`bun run check-ingest-imports` and `bun x turbo run check-ingest-imports` both work and both
+correctly exit 1 on a violation (verified below), but **nothing invokes either on a pull
+request.** `design.md`'s slice-2 acceptance line says *"the import check fails CI if the
+route imports Prisma"* — the check now exists; the CI it's meant to fail does not. Right now
+this is a tripwire that only fires for someone who runs it by hand, which is exactly the
+"discipline, not a mechanism" failure mode ADR-005 named. See Deferred work.
+
+**Why is this a deny-list, and is that actually consistent with the spec?**
+`design.md`'s T-17 and `specs/004-buffered-ingest/CLAUDE.md` originally named four permitted
+imports (Redis, hash, site cache, shared schema). By this slice the route legitimately
+reaches eight — `origin.ts`, `rate-limit.ts`, `client-ip.ts`, and `env.ts` are all modules
+the spec itself planned by name in slice 2. A checker written against the literal four-item
+allowlist would fail CI on code the spec asked for. **No ADR was superseded** — ADR-005's
+own rule already reads as a deny-list ("must not import anything from the rest of the app.
+No ORM, no auth code, no shared services"), and its "Testing seams" section names only two
+of the original four permitted imports. The allowlist was an inconsistent illustration of
+that rule, not a second rule in its own right. `CLAUDE.md` was updated to say so explicitly
+(dated, in place, not silently). **This is the one judgment call in the diff — check you
+agree with that reading before approving; it's now load-bearing for what this checker will
+and won't catch.**
+
+**What happens when it fails?**
+`findForbiddenImports` returns every violation found (not just the first), the CLI entry
+point prints each as `<file> imports "<specifier>"` to stderr, and exits 1. Verified live:
+temporarily adding `import { PrismaClient } from "@prisma/client"` to `site-cache.ts` — two
+hops from the route, reached only by following `route.ts → site-cache.ts` — made
+`bun run check-ingest-imports` exit 1 and name `site-cache.ts` exactly. Reverted after
+(`git diff` clean).
+
+**Does the alias resolution actually matter, or is it belt-and-suspenders?**
+It matters. `apps/web/tsconfig.json` maps `@/*` to `./*`, and the route or its siblings could
+write `@/src/server/repository/x` instead of a relative path. Without alias resolution the
+checker only pattern-matches `./` and `../` specifiers as followable — an aliased import into
+a forbidden directory, or an aliased import to a clean-looking file that itself imports
+Prisma, would pass silently. Both are covered by dedicated fixtures with their own
+`tsconfig.json` (task 11b — this gap was found during verification of the first version, not
+speculated in advance).
+
+**Any surprising parsing edge case?**
+`turbo.json` has a `$schema` URL (`https://...`) alongside real `//` comments — JSONC, which
+`JSON.parse` can't read directly. The stripper tracks string state so the `//` inside the URL
+is left alone while a real `//` comment is stripped; it's checked against a fixture
+`tsconfig.json` carrying both, not just against `turbo.json` by eye.
+
+**Are all 7 tests actually red-then-green?**
+No, and the test file says so in a comment: two of the seven (`packages/db` and
+`src/server/repository` relative-import fixtures) were green the moment they were written,
+because that directory-pattern branch already existed from the first version of the checker.
+They're coverage for a branch that was previously only exercised indirectly, not proof of a
+bug fix. The other five, including both alias fixtures, were genuinely red before task 11b's
+alias-resolution code existed.
+
+**Does this touch existing behaviour?**
+No. Nothing here changes the route, the schema, or any runtime path — this is a standalone
+static-analysis script plus one turbo task registration.
+
+**Any data migration or auth implication?**
+None. This never runs against a database or a request; it only reads source files off disk.
+
+**What are its known limits?**
+Stated in the module's own header comment, deliberately: only a single
+`"key/*": ["target/*"]` wildcard per `paths` entry (extra fallback targets in the array are
+ignored), no `tsconfig` `extends` chains, no `node_modules/@types` resolution, no full
+TypeScript module-resolution algorithm. Proportional to what this repo's tsconfigs actually
+use today — the alias gap task 11b fixed was exactly this kind of undocumented blind spot,
+so the remaining limits are named up front instead of left for the next person to discover.
+
+---
+
+## Verify it yourself
+
+```bash
+cd apps/web && bun test                                   # expect 44 pass, 0 fail (unchanged)
+cd packages/shared && bun test                             # expect 29 pass, 0 fail (unchanged)
+bun test scripts/check-ingest-imports.test.ts              # expect 7 pass, 0 fail
+bun run check-ingest-imports                                # expect exit 0, "clean"
+bun x turbo run check-ingest-imports                        # expect exit 0, same result via turbo
+```
+
+**Failure case to check by hand:** add `import { PrismaClient } from "@prisma/client";` to
+the top of `apps/web/src/server/lib/site-cache.ts`, then run `bun run check-ingest-imports`
+again. It should exit 1 and print `site-cache.ts imports "@prisma/client"` — a violation two
+hops from the route, not just a direct one. Revert the line afterwards
+(`git checkout -- apps/web/src/server/lib/site-cache.ts`).
+
+---
+
+## Documentation updated
+
+- [x] `specs/004-buffered-ingest/implementation.md` — tasks 11 and 11b marked `done` with
+      commit hash; slice 2's PR-status row bumped to "awaiting review"; the "Blocked" section
+      rewritten to say this branch *is* slice 2b. **Note:** the slices table's own "2b" row
+      still reads `in-progress`, not `done` — not updated in this diff, worth a glance since
+      it now disagrees with the task rows above it. Shipped in the same commit as the code.
+- [x] `specs/004-buffered-ingest/design.md` — T-17's expected-result wording changed from the
+      old four-item allowlist to the deny-list phrasing this checker actually implements.
+- [x] `specs/004-buffered-ingest/CLAUDE.md` — the deny-list-not-allowlist decision recorded in
+      place, dated, with the reasoning above. Not a new ADR — see QA.
+
+---
+
+## Deferred work (this slice)
+
+1. **Wire the import check into a real CI pipeline, once a CI/CD provider is chosen.**
+   `tech-stack.yaml` still lists it under `undecided`. Until that lands, `check-ingest-imports`
+   is a tool someone must remember to run by hand — the exact "discipline, not a mechanism"
+   gap ADR-005 warns about, not yet closed.
