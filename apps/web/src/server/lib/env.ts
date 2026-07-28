@@ -20,6 +20,12 @@ const EnvSchema = z.object({
   // env at this step.
   SITE_ID: z.string().min(1),
   EXPECTED_ORIGIN: z.string().min(1),
+
+  // Starting numbers (600/min per site, 120/min per IP), tunable via env
+  // without a code change. Neither design.md nor ADR-008 states a figure,
+  // which is why these carry defaults rather than being required.
+  RATE_LIMIT_PER_SITE: z.coerce.number().int().positive().default(600),
+  RATE_LIMIT_PER_IP: z.coerce.number().int().positive().default(120),
 });
 
 export const env = EnvSchema.parse(process.env);

@@ -46,8 +46,8 @@ In dependency order. Each task must be independently testable and map to test ID
 | 7 | `apps/web/src/server/lib/origin.ts`: normalise and compare a domain | — | T-11, T-13 | 2 | `done` | 1/3 | `1ee4693` |
 | 8 | `apps/web/src/server/lib/site-cache.ts`: env-backed lookup behind a `resolveSite(siteId)` seam | 2 | T-10 (unit half) | 2 | `done` | 1/3 | `afb1f22` |
 | 8b | `apps/web/src/server/lib/client-ip.ts`: the one reader of the trusted IP header (ADR-015) | — | — | 2 | `done` | 1/3 | `5a4179d` |
-| 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3, 8b | T-14, T-15 (module half) | 2 | `done` | 1/3 | next commit |
-| 10 | Wire checks 3–5 into the route in ADR-008's order — **one check per cycle, not all three at once** | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `pending` | 0/3 | — |
+| 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3, 8b | T-14, T-15 (module half) | 2 | `done` | 1/3 | `38b2a86` |
+| 10 | Wire checks 3–5 into the route in ADR-008's order — **one check per cycle, not all three at once** | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `done` | 1/3 per cycle | next commit |
 | 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2 | `pending` | 0/3 | — |
 | 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `pending` | 0/3 | — |
 | 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `pending` | 0/3 | — |
