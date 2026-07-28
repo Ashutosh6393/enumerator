@@ -61,14 +61,21 @@ bigger model will paper over that rather than surface it.
 
 ## When done
 
-One commit per task, with the trace:
+**Do not commit.** Report, and hand to the test agent for sign-off.
 
-```
-{type}({scope}): {what changed}
+This used to say "one commit per task", and that was a bug. You are forbidden from writing
+test files, so the test that justifies your change is one you never stage — a `git commit`
+from you ships source with its test left untracked, and the commit proves nothing on its
+own. It happened twice on slice 1 of `004-buffered-ingest`.
 
-Task: {id} from specs/{feature}/implementation.md
-Tests: {test-ids}
-```
+It also contradicts the loop in [SPEC-WORKFLOW.md](../../SPEC-WORKFLOW.md): commit comes
+*after* verification, and verification is not yours to do. Whoever verifies commits the
+code and its test together.
 
-Update any documentation your change made stale — same commit, never batched. Then hand
-to the test agent for sign-off. You do not mark your own task `done`.
+Report instead:
+
+- Every file you changed, and why each change traces to the failing test.
+- The exact test output and typecheck output — paste it, don't summarise it.
+- Anything you noticed but deliberately did not touch.
+
+Update `implementation.md` with progress. You do not mark your own task `done`.
