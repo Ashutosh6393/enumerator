@@ -49,6 +49,7 @@ Do **not** read these upfront. Read the one that matches what you are about to d
 apps/
   web/
 packages/
+  shared/
   typescript-config/
 ```
 <!-- END GENERATED: workspaces -->

@@ -8,7 +8,7 @@ Update it after every task. Never batch updates.
 - **Status:** not-started
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** none — task 1 is ready to start
+- **Current task:** task 1 done — task 2 is ready to start
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -36,7 +36,7 @@ In dependency order. Each task must be independently testable and map to test ID
 
 | # | Task | Depends on | Tests | Slice | State | Attempts | Commit |
 |---|---|---|---|---|---|---|---|
-| 1 | `packages/shared`: `IngestEventSchema` and `BufferedEventSchema`, strict, types via `z.infer` | — | T-07, T-09 | 1 | `pending` | 0/3 | — |
+| 1 | `packages/shared`: `IngestEventSchema` and `BufferedEventSchema`, strict, types via `z.infer` | — | T-07, T-09 | 1 | `done` | 1/3 | (pending commit hash) |
 | 2 | `apps/web/src/server/lib/env.ts`: Zod env parsed at boot — Redis URL, daily salt, site ID, expected origin | — | — | 1 | `pending` | 0/3 | — |
 | 3 | `apps/web/src/server/lib/redis.ts`: the one shared `ioredis` client, explicit connect timeout and bounded retry, namespaced keys | 2 | — | 1 | `pending` | 0/3 | — |
 | 4 | `apps/web/src/server/lib/visitor-hash.ts`: pure `(salt, ip, ua, siteId) → hash` | 2 | T-01, T-02, T-03 | 1 | `pending` | 0/3 | — |

@@ -1,0 +1,19 @@
+{
+  "name": "@enumerator/shared",
+  "version": "0.0.0",
+  "private": true,
+  "exports": {
+    ".": "./src/event.ts"
+  },
+  "scripts": {
+    "lint": "biome check",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@enumerator/typescript-config": "workspace:*",
+    "typescript": "^5"
+  },
+  "dependencies": {
+    "zod": "^4.4.3"
+  }
+}
