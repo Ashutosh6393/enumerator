@@ -180,9 +180,10 @@ diff it yourself when a revision matters.
 
 | Risk | Likelihood | What to watch |
 |---|---|---|
-| `check-test-count.sh` undercounts drift risk | med | The hook greps `.` recursively with no `node_modules` exclusion — on this branch it reports `0 -> 1870`, not the real `0 -> 21`. A genuine drop of a handful of real tests would be invisible against that much dependency-file noise. Not fixed in this diff (out of scope for this slice); flagged here and in Deferred work. |
-| Two stale statements now sit in `design.md`, an approved document | low | (1) The "Known environment problem" section says `turbo run` cannot execute on this machine — it now runs cleanly (`bun x turbo run typecheck`, 2/2, ~5s). (2) `design.md` prose says `IngestEventSchema` is `.strict()`; what's built (and what the T-09 test table requires — an extra field is *dropped*, not rejected) is Zod's default **strip**. Neither was edited mid-slice, since `design.md` is an approved spec document and editing it outside the gate is not this agent's call. Both need a human decision: correct the prose, or confirm strip was always the intent. |
-| NUL-byte delimiter collision in `visitorHash` | low | `visitorHash` joins inputs with `\0`; nothing currently rejects a NUL byte in `userAgent` or a future `siteId`. Not exploitable by anything on this branch (no live input reaches it), but worth a boundary guard before slice 2 accepts real traffic. |
+| ~~`check-test-count.sh` undercounts drift risk~~ — **resolved** | — | The hook grepped `.` with no `node_modules` exclusion, reporting 1881 against a real 32. Deleting every project test would still have left the count far above the baseline, so the one failure it exists to catch would have passed silently. Fixed with `--exclude-dir=node_modules`; verified it now exits 2 on a simulated drop, and re-baselined to 32. |
+| ~~Two stale statements in `design.md`~~ — **resolved** | — | Both corrected by the human's decision at the gate. `design.md` now carries an **Environment** section recording that `turbo run` works and that Redis is hosted Upstash, and the Validation section says unknown keys are **dropped** via Zod's default strip, with the reason `.strict()` contradicted T-09. |
+| ~~NUL-byte delimiter collision in `visitorHash`~~ — **resolved** | — | Closed at the boundary as T-25. `packages/shared/src/event.ts` now rejects C0 controls and `DEL` on `siteId`, `path`, `referrer` and `userAgent`. The guard is in the schema, not the hash — a pure function should not distrust its arguments. |
+| Integration tests will cross the internet | med | `REDIS_URL` points at hosted Upstash over `rediss://`, so there is no loopback Redis. `lib/redis.ts` sets a deliberate 1s `commandTimeout` because ADR-004 requires the ingest path to fail fast. If task 5's tests flake, raise the timeout in the **test setup** — loosening the production client would trade a real ADR guarantee for green tests. |
 | Unauthenticated endpoint with no rate limit | none, currently | `design.md`'s risk table warns against deploying slice 1 before slice 2. Moot for what's actually on this branch — the route doesn't exist, so there is no public surface to deploy. This changes once task 5 lands; the warning becomes live again then. |
 
 **Rollback:** revert the six commits (`5644434`, `cf82bc2`, `45ef94a`, `39d706b`, `e4fed7a`,
@@ -194,10 +195,11 @@ diff it yourself when a revision matters.
 
 | Item | Why deferred | Worth doing? |
 |---|---|---|
-| Task 5 — `apps/web/src/app/api/e/route.ts` and the rest of slice 1 (T-04–T-09) | Blocked on a reachable Redis. This machine has no service on 6379, no Docker, no WSL; `winget` is available. 0 attempts consumed — no code was written against a failing test, so this is not a budget exhaustion, it's an environmental block awaiting a human decision on where Redis comes from. | yes — it's the point of the slice |
-| NUL-byte guard on `userAgent` / `siteId` before they reach `visitorHash` | Outside slice 1's assigned test IDs; the cheap fix is a control-character check on the relevant Zod schemas at the boundary, which naturally belongs with slice 2's site-cache and origin work | yes, before slice 2 accepts real input |
-| `check-test-count.sh` node_modules leak (`grep -rh` with no exclusion) | Out of the blast radius of this slice; reporting the defect here beats silently widening this diff to fix tooling unrelated to the ingest pipe | yes, low effort |
-| Correcting `design.md`'s two stale statements (turbo works; strip not strict) | `design.md` is an approved document; correcting it is a human call at the review gate, not something to edit mid-slice | yes |
+| Task 5 — `apps/web/src/app/api/e/route.ts`, the last piece of slice 1 (T-04–T-09) | Was blocked on a reachable Redis; **no longer blocked** — `REDIS_URL` now points at hosted Upstash and `PING`/`RPUSH`/`LLEN`/`LMOVE` are all verified working. 0 attempts consumed throughout. | yes — it is the point of the slice, and the only thing left in it |
+| `check-test-count.sh` counts `test(` declarations, not runtime tests | `test.each([...])` is one declaration but several tests, so our 32 declarations run as 36 tests. Converting three tests into one parameterised block would read as a drop and false-block. Left alone: the hook's own header calls it a deliberate heuristic, and the `node_modules` leak was the defect that actually mattered. | only if a false block is ever hit |
+| ~~NUL-byte guard~~ — **built** as T-25 (`c272437`, `2a0f01b`) | — | done |
+| ~~`check-test-count.sh` node_modules leak~~ — **fixed** | — | done |
+| ~~Correcting `design.md`'s two stale statements~~ — **done** | — | done |
 
 ---
 

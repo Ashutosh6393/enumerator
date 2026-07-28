@@ -84,8 +84,12 @@ describe("visitorHash", () => {
   });
 
   // The IP is an input, never an output (specs/004-buffered-ingest/CLAUDE.md).
-  // The whole product's privacy claim rests on this: the digest must not
-  // contain the IP, or any substring of it, in any form.
+  // This only checks that the IP does not survive verbatim into the digest —
+  // a guard against it being concatenated in rather than hashed. The real
+  // guarantee, SHA-256 preimage resistance, isn't something a unit test can
+  // assert. There's no per-octet check: a single hex-range character like
+  // "0" shows up in nearly every digest by chance, so that assertion would
+  // fail against a correct implementation.
   test("the output never contains the IP address as a substring", () => {
     const hash = visitorHash(salt, ip, userAgent, siteId);
 

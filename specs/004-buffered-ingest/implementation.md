@@ -151,9 +151,11 @@ Newest first. Keep entries short — this is a handoff, not a diary.
   - **`bun test` green does not imply `tsc` green.** Bun's transpiler does not enforce every TS
     diagnostic — a legacy octal escape sat in a test file passing under `bun test` while
     `tsc --noEmit` failed on it. Run both.
-  - **`.claude/hooks/check-test-count.sh` is unreliable.** It greps `.` with no `node_modules`
-    exclusion, so it reports ~1870 rather than the real 36. A genuine drop of a few tests would
-    be masked by dependency churn. Not fixed — out of the blast radius. See deferred work.
+  - **`.claude/hooks/check-test-count.sh` was counting `node_modules`** and has been fixed with
+    `--exclude-dir=node_modules`. It reported 1881 against a real 32, which meant deleting every
+    project test would still have passed the check. Baseline re-recorded at 32; verified it now
+    exits 2 on a simulated drop. It still counts *declarations*, so a `test.each` block reads as
+    one — 32 declarations run as 36 tests.
 
 ### 2026-07-27
 
