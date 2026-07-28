@@ -1,0 +1,39 @@
+import { z } from "zod";
+
+/**
+ * Server environment, parsed once at import time so a missing or malformed
+ * value fails the process at boot rather than on the first request.
+ *
+ * Non-responsibilities: this module does not read `.env` files (Next.js
+ * already loads them) and it never logs a parsed value — `DAILY_SALT` is a
+ * secret, and `.claude/rules/security.md` forbids echoing one to output.
+ */
+const EnvSchema = z.object({
+  REDIS_URL: z.string().min(1),
+
+  // ADR-002. Rotated daily by the maintenance job in build step 8; until that
+  // exists it comes from env and is read through getDailySalt() below.
+  DAILY_SALT: z.string().min(1),
+
+  // ADR-011 defers the `sites` table to build step 5, so the single site we
+  // accept events for, and the origin it is allowed to post from, come from
+  // env at this step.
+  SITE_ID: z.string().min(1),
+  EXPECTED_ORIGIN: z.string().min(1),
+});
+
+export const env = EnvSchema.parse(process.env);
+
+/**
+ * The one accessor for today's salt.
+ *
+ * ADR-002 puts the salt in its own table; ADR-005 forbids the ingest route
+ * from touching Postgres on the request path. Those reconcile only if the
+ * salt is published to Redis by a server-side process and read from there.
+ * That process does not exist yet, so the value comes from env — and it is
+ * read through this function so build step 8 swaps the source without
+ * touching the hash or the route.
+ */
+export function getDailySalt(): string {
+  return env.DAILY_SALT;
+}
