@@ -8,7 +8,7 @@ Update it after every task. Never batch updates.
 - **Status:** in-progress
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** slice 1 is **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3)). Next is task 7, slice 2 — but read the blocker below first.
+- **Current task:** slice 1 is **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3)). Slice 2 is in progress, starting at task 7. **Nothing is blocked** — the IP question was answered on 2026-07-28 by [ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md).
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -45,7 +45,8 @@ In dependency order. Each task must be independently testable and map to test ID
 | 6 | `apps/web/public/s.js`: pageview only, POST to `/api/e`, `crypto.randomUUID()`, never throws into the console | 5 | — | 1 | `done` | 1/3 | `e4fed7a` |
 | 7 | `apps/web/src/server/lib/origin.ts`: normalise and compare a domain | — | T-11, T-13 | 2 | `pending` | 0/3 | — |
 | 8 | `apps/web/src/server/lib/site-cache.ts`: env-backed lookup behind a `resolveSite(siteId)` seam | 2 | T-10 | 2 | `pending` | 0/3 | — |
-| 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3 | T-14, T-15 | 2 | `pending` | 0/3 | — |
+| 8b | `apps/web/src/server/lib/client-ip.ts`: the one reader of the trusted IP header (ADR-015) | — | — | 2 | `pending` | 0/3 | — |
+| 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3, 8b | T-14, T-15 | 2 | `pending` | 0/3 | — |
 | 10 | Wire checks 3–5 into the route in ADR-008's order — **one check per cycle, not all three at once** | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `pending` | 0/3 | — |
 | 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2 | `pending` | 0/3 | — |
 | 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `pending` | 0/3 | — |
@@ -59,10 +60,13 @@ In dependency order. Each task must be independently testable and map to test ID
 **Task 5 is done.** It cost one attempt per cycle and never came near the budget. What it did
 cost was the red step: see the slice 1 session note.
 
-**Task 9 is blocked on a decision, not on code.** The per-IP rate limit is keyed on an IP the
-route reads from `x-forwarded-for`, which a caller can forge. A limiter keyed on a value the
-attacker controls is not a limiter, so T-15 would pass while the property it names is false.
-Settle the reopened question in `design.md` **before** writing task 9, not after.
+**Task 9 was unblocked on 2026-07-28.** The per-IP rate limit is keyed on the IP the route reads
+from `x-forwarded-for`. That header is forgeable in general, but **not on Vercel**, which
+overwrites it at the edge specifically to stop spoofing. Vercel is now the deploy target
+([ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md), `tech-stack.yaml` v5), so
+T-15 tests a real property. Task 8b confines the header read to one accessor before task 9 keys
+a limiter on it — **do not read an IP header anywhere else**, and do not switch to
+`x-vercel-forwarded-for`, which is the header Vercel does *not* overwrite.
 
 **Task 10 wires three checks into one route.** Build them one per cycle — site cache, then
 origin, then rate limit — each with its own failing test first. Wiring all three at once turns
@@ -101,7 +105,7 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 | Slice | Contains | Files | State | PR |
 |---|---|---|---|---|
 | 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `merged` | [#3](https://github.com/Ashutosh6393/enumerator/pull/3) |
-| 2 | Tasks 7–11 — origin, site cache, rate limit, import check | 5 | `pending` | — |
+| 2 | Tasks 7–11 — origin, site cache, client IP, rate limit, import check | 6 | `in-progress` | — |
 | 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `pending` | — |
 | 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
 
@@ -113,17 +117,16 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 
 ## Blocked
 
-**Task 9 is blocked on a decision, not on code — resolve before starting slice 2.**
-
-The per-IP rate limit is keyed on an IP the route reads from `x-forwarded-for`, a header the
-caller supplies. With no trusted proxy in front, an attacker rotates it and the limit never
-fires, so T-15 ("caps an IP across site IDs") would pass while the property it names is false.
-
-See the reopened question in `design.md`. It needs an answer — a host-provided header, or a
-trusted-proxy-count rule — before task 9 is written. Tasks 7, 8 and 10 are unaffected and may
-start.
+**Nothing is blocked.** Slice 2 may run start to finish.
 
 ### Resolved earlier
+
+**Task 9 was blocked on the client-IP question and was unblocked on 2026-07-28**, before slice 2
+started. The answer is Vercel: it overwrites `x-forwarded-for` at the edge to prevent spoofing,
+so the value the route already reads is a platform guarantee rather than a client claim. See
+[ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md). No attempts were consumed
+while it was blocked, and slice 1's runtime behaviour did not change — task 8b only moves the
+header read behind one accessor so the assumption has a single place to be reviewed.
 
 Task 5 was blocked on a reachable Redis and was unblocked before slice 1 shipped. `REDIS_URL`
 points at a hosted Upstash instance over `rediss://`; `PING`, `RPUSH`/`LLEN` and `LMOVE` all
@@ -147,6 +150,24 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 ## Session notes
 
 Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-28 — slice 2 started, IP question answered
+
+- **Unblocked task 9.** Hosting is **Vercel**
+  ([ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md), `tech-stack.yaml` v5).
+- **The header slice 1 already reads is the correct one.** Vercel's
+  [request headers docs](https://vercel.com/docs/headers/request-headers) say it overwrites
+  `x-forwarded-for` and does not forward external IPs, expressly to prevent spoofing. No runtime
+  change to slice 1 — the fix was writing the trust assumption down, not changing the value.
+- **`x-vercel-forwarded-for` is a trap.** The name reads like the hardened version; it is the one
+  Vercel does *not* overwrite when a proxy sits on top. It was proposed and rejected after
+  reading the docs. Do not "improve" `client-ip.ts` onto it.
+- **Vercel Enterprise's "trusted proxy" add-on would silently undo this.** Not on the plan;
+  enabling it supersedes ADR-015.
+- **New task 8b** — `client-ip.ts`, the single reader of the header. Slice 2 is now 6 files.
+- **Where the worker runs is still open** and is now the only `hosting` entry left in
+  `tech-stack.yaml` → `undecided`. Vercel's request model does not fit a persistent drain loop.
+  Task 13 still has to raise it.
 
 ### 2026-07-28 — slice 1 complete
 

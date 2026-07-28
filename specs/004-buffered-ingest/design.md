@@ -238,6 +238,7 @@ Keep this current. It is how PR slices get sized.
 | `apps/web/src/server/lib/site-cache.ts` | new | lib | 2 |
 | `apps/web/src/server/lib/origin.ts` | new | lib | 2 |
 | `apps/web/src/server/lib/rate-limit.ts` | new | lib | 2 |
+| `apps/web/src/server/lib/client-ip.ts` | new | lib | 2 |
 | `apps/web/src/app/api/e/route.ts` | modify | route | 2 |
 | `scripts/check-ingest-imports.ts` | new | ci | 2 |
 | `packages/db/prisma/schema.prisma` | new | db | 3 |
@@ -271,9 +272,11 @@ Vertical, dependency-ordered, each independently shippable.
 
 ### Slice 2 — the route rejects forged and abusive traffic
 
-- **Blast radius:** `apps/web/src/server/lib/{site-cache,origin,rate-limit}.ts`,
+- **Blast radius:** `apps/web/src/server/lib/{site-cache,origin,rate-limit,client-ip}.ts`,
   `apps/web/src/app/api/e/route.ts`, `scripts/check-ingest-imports.ts`, `turbo.json`.
   **No changes to the hash, the script, or the shared schema.**
+  `client-ip.ts` was added to this slice by [ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md);
+  it extracts the header read that already lives in the route, and adds no new behaviour.
 - **Acceptance:** an event with a forged origin, an unknown site ID, or beyond the rate limit
   gets 204 and is not enqueued. The import check fails CI if the route imports Prisma.
 - **Tests:** T-10, T-11, T-12, T-13, T-14, T-15, T-16, T-17
@@ -357,36 +360,40 @@ listed here, there is no test for it, and it does not get built.
 | Composite key deferred past this spec | A key migration on the largest table in the system | Key lands in slice 3. Called out in `docs/adr/README.md` for exactly this reason |
 | Next.js 16 differs from training data | Route handler written against a stale API | `apps/web/AGENTS.md` requires reading `node_modules/next/dist/docs/` first. Non-negotiable for the route task |
 | Integration tests need a real Redis and a real Postgres | Tests get mocked into meaninglessness | ADR-004's named seam is explicitly *against real services*. Mocking Redis here tests nothing |
-| **The client IP is read from a spoofable header** | The per-IP rate limit (task 9, T-15) can be bypassed by rotating `x-forwarded-for`, and unique-visitor counts can be inflated at will, since the IP is a hash input | **Unresolved — see the reopened question below. Must be settled inside slice 2, not deferred past it** |
+| ~~The client IP is read from a spoofable header~~ | The per-IP rate limit (task 9, T-15) could be bypassed by rotating `x-forwarded-for`, and unique-visitor counts inflated at will | **Resolved 2026-07-28 by [ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md).** Vercel overwrites `x-forwarded-for` at its edge, so it is a platform guarantee rather than a client claim. Confined to one accessor, `client-ip.ts` |
 
 ---
 
-## Reopened question — raised during slice 1, **not yet approved**
+## Reopened question — raised during slice 1, **resolved at the slice 1 gate**
 
 > This section was added *after* this document was approved. It records a gap found while
-> building task 5, not a change of direction. It needs a decision at the slice 1 gate.
+> building task 5, not a change of direction. It was answered on 2026-07-28.
 
-- [ ] **Where does a trusted client IP come from?** This document specifies that the IP is
-  hashed and discarded, but never says where the route reads it from. Task 5 reads the first
-  hop of `x-forwarded-for`, because nothing better exists yet.
+- [x] **Where does a trusted client IP come from?** This document specified that the IP is
+  hashed and discarded, but never said where the route reads it from. Task 5 read the first hop
+  of `x-forwarded-for`, because nothing better existed yet, and that header is appended to rather
+  than overwritten — so with no proxy in front, the first entry is whatever the caller typed.
+  The per-IP rate limit planned for task 9 would have been keyed on a value the attacker
+  controls, and T-15 would have passed while the property it names was false.
 
-  That header is client-supplied. With no proxy in front that overwrites it, a caller can send
-  any value. Two consequences, and the second is the one that matters:
+  **Answer: deploy on Vercel, keep reading `x-forwarded-for`, and confine it to one accessor.**
+  Recorded as [ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md);
+  `tech-stack.yaml` is at version 5 with a `deployment` section.
 
-  1. The visitor hash changes with the spoofed value, so unique-visitor counts can be inflated.
-  2. **The per-IP rate limit planned for task 9 (T-15, "caps an IP across site IDs") can be
-     bypassed entirely** by rotating the header between requests. A limiter keyed on a value
-     the attacker controls is not a limiter.
+  Vercel's [request headers documentation](https://vercel.com/docs/headers/request-headers)
+  states that it overwrites `x-forwarded-for` and does not forward external IPs, expressly to
+  prevent spoofing. The header is therefore a platform guarantee, not a client claim. **The
+  runtime behaviour of slice 1 does not change** — what changes is that the trust assumption is
+  now written down and has one place to live.
 
-  So this cannot wait for build step 6 alongside the country lookup. **It has to be answered as
-  part of slice 2**, which is where the rate limit lands. `hosting / deploy target` is still
-  `undecided` in `tech-stack.yaml`, and the answer usually comes from the host — a header the
-  platform sets and clients cannot forge (`x-vercel-forwarded-for`, `CF-Connecting-IP`) — or
-  from a trusted-proxy-count rule if we terminate TLS ourselves.
+  Two things the ADR pins that are easy to get backwards:
 
-  Suggested shape either way: one `clientIp()` accessor in `apps/web/src/server/lib/`, with the
-  trust assumption written down beside it, so there is a single place to change. Likely an ADR,
-  since it is hard to reverse once counts depend on it.
+  - **`x-vercel-forwarded-for` is the wrong header**, despite the name. Vercel documents it as
+    the one it does *not* overwrite when a proxy sits on top, so it preserves upstream values.
+  - **Vercel Enterprise's "trusted proxy" add-on re-enables a caller-supplied
+    `X-Forwarded-For`.** Enabling it silently undoes this decision.
+
+  Task 9 is unblocked and T-15 now tests a real property.
 
 ---
 
