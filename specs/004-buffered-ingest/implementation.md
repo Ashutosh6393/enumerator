@@ -5,10 +5,10 @@ reads this file first and picks up from it.
 
 Update it after every task. Never batch updates.
 
-- **Status:** not-started
+- **Status:** in-progress
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** task 1 done — task 2 is ready to start
+- **Current task:** tasks 1–4 done — **task 5 is blocked on a reachable Redis** (see Blocked)
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -37,11 +37,11 @@ In dependency order. Each task must be independently testable and map to test ID
 | # | Task | Depends on | Tests | Slice | State | Attempts | Commit |
 |---|---|---|---|---|---|---|---|
 | 1 | `packages/shared`: `IngestEventSchema` and `BufferedEventSchema`, strict, types via `z.infer` | — | T-07, T-09 | 1 | `done` | 1/3 | `5644434` |
-| 2 | `apps/web/src/server/lib/env.ts`: Zod env parsed at boot — Redis URL, daily salt, site ID, expected origin | — | — | 1 | `pending` | 0/3 | — |
-| 3 | `apps/web/src/server/lib/redis.ts`: the one shared `ioredis` client, explicit connect timeout and bounded retry, namespaced keys | 2 | — | 1 | `pending` | 0/3 | — |
-| 4 | `apps/web/src/server/lib/visitor-hash.ts`: pure `(salt, ip, ua, siteId) → hash` | 2 | T-01, T-02, T-03 | 1 | `pending` | 1/3 | (pending commit hash) |
+| 2 | `apps/web/src/server/lib/env.ts`: Zod env parsed at boot — Redis URL, daily salt, site ID, expected origin | — | — | 1 | `done` | 1/3 | `cf82bc2` |
+| 3 | `apps/web/src/server/lib/redis.ts`: the one shared `ioredis` client, explicit connect timeout and bounded retry, namespaced keys | 2 | — | 1 | `done` | 1/3 | `45ef94a` |
+| 4 | `apps/web/src/server/lib/visitor-hash.ts`: pure `(salt, ip, ua, siteId) → hash` | 2 | T-01, T-02, T-03 | 1 | `done` | 1/3 | `39d706b`, `198a7ca` |
 | 5 | `apps/web/src/app/api/e/route.ts`: size cap → parse → hash → RPUSH → 204. Read the Next 16 docs first | 1, 3, 4 | T-04, T-05, T-06, T-07, T-08, T-09 | 1 | `pending` | 0/3 | — |
-| 6 | `apps/web/public/s.js`: pageview only, POST to `/api/e`, `crypto.randomUUID()`, never throws into the console | 5 | — | 1 | `pending` | 0/3 | — |
+| 6 | `apps/web/public/s.js`: pageview only, POST to `/api/e`, `crypto.randomUUID()`, never throws into the console | 5 | — | 1 | `done` | 1/3 | `e4fed7a` |
 | 7 | `apps/web/src/server/lib/origin.ts`: normalise and compare a domain | — | T-11, T-13 | 2 | `pending` | 0/3 | — |
 | 8 | `apps/web/src/server/lib/site-cache.ts`: env-backed lookup behind a `resolveSite(siteId)` seam | 2 | T-10 | 2 | `pending` | 0/3 | — |
 | 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3 | T-14, T-15 | 2 | `pending` | 0/3 | — |
@@ -103,7 +103,20 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 
 ## Blocked
 
-Nothing is blocked.
+**Task 5 (`apps/web/src/app/api/e/route.ts`) — blocked on infrastructure, not on code.**
+
+Five of its six test IDs (T-05, T-06, T-07, T-08, T-09) are integration tests that assert on
+Redis queue length. `design.md`'s risk table is explicit that mocking Redis here tests nothing,
+and slice 1's acceptance criterion is `LLEN` going from 0 to 1.
+
+This machine has no reachable Redis: no service on 6379, no Docker, no WSL. `winget` is
+available. **0 attempts consumed** — no code has been written against a failing test, so the
+attempt budget is untouched. This is an environmental block under the budget rules, awaiting a
+human decision on where Redis comes from.
+
+Task 6 was built ahead of task 5 because it has no test IDs and no Redis dependency — the
+script is a standalone browser artefact. Tasks 1–4 and 6 are done; only task 5 remains in
+slice 1.
 
 ---
 
@@ -114,13 +127,30 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 
 | Date | Test | Change | Why |
 |---|---|---|---|
-| | | | |
+| 2026-07-28 | `visitor-hash.test.ts` — "the output never contains the IP address as a substring" | Removed a loop asserting each octet of `203.0.113.42` is absent from the digest. Kept the dotted-quad assertion. | The assertion could not hold against any correct implementation. A SHA-256 hex digest draws from `0-9a-f`, so the single-character octet `"0"` appears with probability ~98% — verified empirically against the real digest. It tested the character set of hex, not the privacy property. The dotted-quad form is what the spec actually promises. **Process note: this edit was made by the test agent during the VERIFY step and was initially reported as "byte-for-byte unchanged". It is recorded here retroactively by the coordinator. A revision must land as its own commit with justification — see `198a7ca`.** |
 
 ---
 
 ## Session notes
 
 Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-28
+
+- **Done:** tasks 1, 2, 3, 4, 6. Slice 1 is complete except task 5 (the route).
+- **State:** 21 tests, all green. `apps/web` and `packages/shared` typecheck clean.
+- **Next:** task 5, once a reachable Redis exists. See **Blocked**.
+- **Watch out for:**
+  - **`turbo run` works on this machine.** `bun x turbo run typecheck` succeeded (1 successful,
+    5.5s). The "Known environment problem" section in `design.md` and the 2026-07-27 note below
+    are **both stale** — `design.md` is an approved document so it was left for the human to
+    correct at the gate rather than edited mid-slice.
+  - A test revision was recorded for `visitor-hash.test.ts`. See **Test revisions** — it was
+    made during VERIFY and initially misreported as no change, which is worth knowing about
+    when reading any future agent's "test file untouched" claim.
+  - `design.md` says `IngestEventSchema` is `.strict()`, but the T-09 row asserts an extra
+    field is *dropped* while the queue entry still exists. Those only reconcile as Zod's
+    default **strip**, which is what was built. Prose vs test table — the test table won.
 
 ### 2026-07-27
 
