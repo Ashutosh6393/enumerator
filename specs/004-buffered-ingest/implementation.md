@@ -48,7 +48,8 @@ In dependency order. Each task must be independently testable and map to test ID
 | 8b | `apps/web/src/server/lib/client-ip.ts`: the one reader of the trusted IP header (ADR-015) | — | — | 2 | `done` | 1/3 | `5a4179d` |
 | 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3, 8b | T-14, T-15 (module half) | 2 | `done` | 1/3 | `38b2a86` |
 | 10 | Wire checks 3–5 into the route in ADR-008's order — **one check per cycle, not all three at once** | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `done` | 1/3 per cycle | next commit |
-| 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2 | `blocked` | 0/3 | — |
+| 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2b | `pending` | 0/3 | — |
+| 11b | Resolve `tsconfig` path aliases in the checker; cover the directory branch of the deny-list | 11 | T-17 | 2b | `pending` | 0/3 | — |
 | 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `pending` | 0/3 | — |
 | 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `pending` | 0/3 | — |
 | 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19, T-23 | 3 | `pending` | 0/3 | — |
@@ -72,6 +73,13 @@ a limiter on it — **do not read an IP header anywhere else**, and do not switc
 origin, then rate limit — each with its own failing test first. Wiring all three at once turns
 T-10, T-12, T-14, T-15 and T-16 green simultaneously and you lose the red step on every one of
 them, which is exactly what happened to four of task 5's six test IDs.
+
+**Tasks 11 and 11b are marked `pending` here, but the code exists and is green** on
+`feat/ingest-import-check`, stacked on `feat/ingest-guards`. Slice 2 came to 10 non-test
+files / 521 lines when built as one PR — over the 5–7 file / 500-line limit in
+`.claude/rules/git.md` — so task 11's checker was split into its own PR (slice 2b). This
+table tracks what has landed on `feat/ingest-guards`; it will flip to `done` when slice 2b
+merges.
 
 **Task 13 carries a deferred decision.** The `dev` script is settled (`bun run --watch` under
 `turbo run dev`). **Where the worker runs in production is not, and must be raised when this
@@ -105,7 +113,8 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 | Slice | Contains | Files | State | PR |
 |---|---|---|---|---|
 | 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `merged` | [#3](https://github.com/Ashutosh6393/enumerator/pull/3) |
-| 2 | Tasks 7–11 — origin, site cache, client IP, rate limit, import check | 6 | `in-progress` | — |
+| 2 | Tasks 7–10b — origin, site cache, client IP, rate limit | 7 | `in-progress` | — |
+| 2b | Tasks 11, 11b — import graph CI check, stacked on slice 2 (`feat/ingest-import-check`) | 3 | `in-progress` | — |
 | 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `pending` | — |
 | 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
 
@@ -117,11 +126,29 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 
 ## Blocked
 
-**Task 11 is blocked on a spec contradiction, not on code.** Tasks 7–10 are done and green.
+**Nothing is blocked.** Slice 2 (tasks 7–10b) is complete and at the human gate.
 
-`T-17` in `design.md` and the import allowlist in this spec's `CLAUDE.md` both say the ingest
-route may import **only** the Redis client, the visitor hash, the site cache, and the shared
-schema. The route now imports eight modules:
+**Tasks 11 and 11b are not in this slice.** They are written, green, and waiting on
+`feat/ingest-import-check`, which stacks on this branch and ships as slice 2b. They were split
+out because slice 2 built as one came to 10 non-test files and 521 lines, over the 5–7 file /
+500-line rule in `.claude/rules/git.md`. Split, this slice is 7 files / 199 lines and slice 2b
+is 3 files / 322 lines — both inside the limit, both independently revertible.
+
+### Open for the gate
+
+**There is no CI in this repo.** No `.github/workflows`, and `CI/CD provider` is still
+`undecided` in `tech-stack.yaml`. The import check in slice 2b works and fails correctly, but
+**nothing runs it on a pull request**, so the ADR-005 tripwire does not block a merge yet.
+`design.md`'s slice 2 acceptance criterion says "the import check fails CI" — the check will
+exist once slice 2b lands; the CI does not exist at all. Worth settling before either PR is
+called done.
+
+### Resolved 2026-07-29 — the T-17 allowlist contradiction
+
+Recorded because the reasoning matters more than the outcome.
+
+`T-17` and this spec's `CLAUDE.md` said the route may import **only** the Redis client, the
+visitor hash, the site cache, and the shared schema. The route reached eight imports:
 
 | Import | On the allowlist? |
 |---|---|
@@ -139,16 +166,13 @@ already imported for `getDailySalt` in slice 1. **The allowlist was written befo
 modules were enumerated — it was never updated.** Writing the check against its literal wording
 would fail CI on exactly the code the spec asked for.
 
-The question is what ADR-005 actually protects. It is not "four imports"; it is that the route
-never reaches Prisma, Better Auth, or `src/server/{controllers,services,repository}` — the
-things that make the route expensive to extract later. **That reads as a deny-list, and the
-allowlist is a stale approximation of it.** Needs a human decision before task 11 is written.
-
-**Second, smaller problem: slice 2 is at 6 non-test files.** Task 11 adds
-`scripts/check-ingest-imports.ts` and `turbo.json`, taking it to **8 — over the 5–7 limit** in
-`.claude/rules/git.md`. `design.md` estimated slice 2 at 5 files; `client-ip.ts` (ADR-015) and
-`env.ts` were not in that estimate. Either task 11 ships as its own slice, or the limit is
-knowingly exceeded. Also a human call.
+What ADR-005 protects is not "four imports" — it is that the route never reaches Prisma, Better
+Auth, or `src/server/{controllers,services,repository}`, the things that make extraction
+expensive. **Answer: it is a deny-list.** ADR-005's own rule already says so ("must not import
+anything from the rest of the app. No ORM, no auth code, no shared services"); the four-item
+sentence beside it is illustrative and inconsistent with itself, since the ADR's Testing seams
+section names only two of the four. **No ADR was superseded** — this settled which of ADR-005's
+two phrasings binds. See `CLAUDE.md` for the full record.
 
 ### Resolved earlier
 
@@ -183,6 +207,29 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 ## Session notes
 
 Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-29 — task 11 coded, awaiting test agent sign-off
+
+- **Coded (attempt 1/3), not yet marked `done`** — that's the test agent's call.
+  `scripts/check-ingest-imports.ts` exports the pure `findForbiddenImports(entryFilePath)`,
+  reading source text with `node:fs` and never importing/executing `route.ts`. Regex-based
+  (no AST dependency, per `tech-stack.yaml` rule 4), follows relative imports transitively
+  with a `visited` set guarding cycles, checks non-relative specifiers against the deny-list
+  without descending into `node_modules`.
+- Deny-list, not the old allowlist — matches the 2026-07-29 decision already recorded in this
+  spec's `CLAUDE.md`. Blast radius stayed inside `scripts/check-ingest-imports.ts` (new),
+  `turbo.json`, root `package.json` — the route itself was not touched.
+- `bun test scripts/check-ingest-imports.test.ts` — 3 pass, including the real-route
+  regression guard (0 violations against `apps/web/src/app/api/e/route.ts` today).
+- Turbo wiring: `turbo.json` gained `"//#check-ingest-imports"` (a **root-only** task —
+  the checker isn't per-workspace, so it needed the `//#` prefix; a bare
+  `"check-ingest-imports"` key silently ran 0 tasks against `//`, `@enumerator/shared`,
+  `@enumerator/typescript-config`, `web` since none of those `package.json`s had a matching
+  script). Root `package.json` gained a **direct** script, `"check-ingest-imports": "bun run
+  scripts/check-ingest-imports.ts"` — not a `turbo run` wrapper, since that script is what
+  turbo's root task invokes and wrapping it would recurse.
+- `apps/web`: `bun test` (44 pass) and `bun x tsc --noEmit` (clean) both unaffected — no
+  `apps/web` source was touched.
 
 ### 2026-07-29 — tasks 7–10 done, task 11 blocked
 
