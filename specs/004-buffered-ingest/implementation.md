@@ -43,7 +43,7 @@ In dependency order. Each task must be independently testable and map to test ID
 | 4 | `apps/web/src/server/lib/visitor-hash.ts`: pure `(salt, ip, ua, siteId) → hash` | 2 | T-01, T-02, T-03 | 1 | `done` | 1/3 | `39d706b`, `198a7ca` |
 | 5 | `apps/web/src/app/api/e/route.ts`: size cap → parse → hash → RPUSH → 204. Read the Next 16 docs first | 1, 3, 4 | T-04, T-05, T-06, T-07, T-08, T-09 | 1 | `done` | 1/3 | `70fac8a`, `2f0ecce`, + this commit |
 | 6 | `apps/web/public/s.js`: pageview only, POST to `/api/e`, `crypto.randomUUID()`, never throws into the console | 5 | — | 1 | `done` | 1/3 | `e4fed7a` |
-| 7 | `apps/web/src/server/lib/origin.ts`: normalise and compare a domain | — | T-11, T-13 | 2 | `pending` | 0/3 | — |
+| 7 | `apps/web/src/server/lib/origin.ts`: normalise and compare a domain | — | T-11, T-13 | 2 | `done` | 1/3 | `57a8a6c` |
 | 8 | `apps/web/src/server/lib/site-cache.ts`: env-backed lookup behind a `resolveSite(siteId)` seam | 2 | T-10 | 2 | `pending` | 0/3 | — |
 | 8b | `apps/web/src/server/lib/client-ip.ts`: the one reader of the trusted IP header (ADR-015) | — | — | 2 | `pending` | 0/3 | — |
 | 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3, 8b | T-14, T-15 | 2 | `pending` | 0/3 | — |
