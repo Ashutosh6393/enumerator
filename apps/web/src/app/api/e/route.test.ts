@@ -15,7 +15,10 @@ beforeEach(async () => {
 
 afterAll(async () => {
   await redis.del(INGEST_QUEUE_KEY);
-  redis.disconnect();
+  // Do not disconnect: `redis` is a process-wide singleton (see
+  // server/lib/redis.ts) shared with every other test file. Disconnecting
+  // here kills the connection for whichever Redis-using file runs after
+  // this one in the same `bun test` process.
 });
 
 function validBody() {
