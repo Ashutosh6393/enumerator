@@ -20,6 +20,9 @@
       // state changed since the last run.
       "cache": false
     },
+    "//#check-ingest-imports": {
+      "cache": false
+    },
     "dev": {
       "cache": false,
       "persistent": true

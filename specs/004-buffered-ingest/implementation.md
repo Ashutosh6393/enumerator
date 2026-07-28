@@ -48,8 +48,8 @@ In dependency order. Each task must be independently testable and map to test ID
 | 8b | `apps/web/src/server/lib/client-ip.ts`: the one reader of the trusted IP header (ADR-015) | — | — | 2 | `done` | 1/3 | `5a4179d` |
 | 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3, 8b | T-14, T-15 (module half) | 2 | `done` | 1/3 | `38b2a86` |
 | 10 | Wire checks 3–5 into the route in ADR-008's order — **one check per cycle, not all three at once** | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `done` | 1/3 per cycle | next commit |
-| 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2b | `pending` | 0/3 | — |
-| 11b | Resolve `tsconfig` path aliases in the checker; cover the directory branch of the deny-list | 11 | T-17 | 2b | `pending` | 0/3 | — |
+| 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2b | `done` | 1/3 | `a145814` |
+| 11b | Resolve `tsconfig` path aliases in the checker; cover the directory branch of the deny-list | 11 | T-17 | 2b | `done` | 1/3 | `a145814` |
 | 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `pending` | 0/3 | — |
 | 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `pending` | 0/3 | — |
 | 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19, T-23 | 3 | `pending` | 0/3 | — |
@@ -113,7 +113,7 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 | Slice | Contains | Files | State | PR |
 |---|---|---|---|---|
 | 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `merged` | [#3](https://github.com/Ashutosh6393/enumerator/pull/3) |
-| 2 | Tasks 7–10b — origin, site cache, client IP, rate limit | 7 | `in-progress` | — |
+| 2 | Tasks 7–10b — origin, site cache, client IP, rate limit | 7 | `awaiting review` | — |
 | 2b | Tasks 11, 11b — import graph CI check, stacked on slice 2 (`feat/ingest-import-check`) | 3 | `in-progress` | — |
 | 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `pending` | — |
 | 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
@@ -128,8 +128,8 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 
 **Nothing is blocked.** Slice 2 (tasks 7–10b) is complete and at the human gate.
 
-**Tasks 11 and 11b are not in this slice.** They are written, green, and waiting on
-`feat/ingest-import-check`, which stacks on this branch and ships as slice 2b. They were split
+**This branch is slice 2b — tasks 11 and 11b.** It stacks on `feat/ingest-guards` (slice 2) and
+must be reviewed and merged after it. They were split
 out because slice 2 built as one came to 10 non-test files and 521 lines, over the 5–7 file /
 500-line rule in `.claude/rules/git.md`. Split, this slice is 7 files / 199 lines and slice 2b
 is 3 files / 322 lines — both inside the limit, both independently revertible.

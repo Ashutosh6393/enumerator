@@ -69,16 +69,26 @@ shape you leave behind, so a wrong shape here is not a local mistake.
 
 `apps/web/src/app/api/e/route.ts` is **deliberately a layer of one** (ADR-005,
 `tech-stack.yaml` → `ingest_exception`). It does not get controllers, services, or a
-repository. It may import **only**:
+repository.
 
-- the Redis client
-- the visitor hash function
-- the in-memory site cache
-- the shared Zod schema
+**It must never import — directly or transitively — Prisma or `packages/db`, Better Auth, or
+anything under `src/server/{controllers,services,repository}`.** `scripts/check-ingest-imports.ts`
+enforces this in CI. Do not "fix" the route into compliance with the layering rule — that is the
+mistake ADR-005 predicts by name.
 
-**It must never import Prisma, Better Auth, or anything under `src/server/{controllers,
-services,repository}`.** A CI check enforces this in slice 2. Do not "fix" the route into
-compliance with the layering rule — that is the mistake ADR-005 predicts by name.
+> **This is a deny-list, and that is deliberate** (settled 2026-07-29). An earlier revision of
+> this file listed four permitted imports — Redis, the hash, the site cache, the shared schema.
+> That list was a snapshot of what the route needed *before* ADR-008's origin check and rate
+> limit existed, and slice 2 legitimately took the route to eight imports. An allowlist has to be
+> edited every time the spec adds a module, and a tripwire that gets edited on every bump stops
+> being a tripwire.
+>
+> ADR-005's actual rule is already a deny-list: *"must not import anything from the rest of the
+> app. No ORM, no auth code, no shared services."* The four-item sentence beside it is
+> illustrative, and inconsistent with itself — the ADR's own "Testing seams" section names only
+> two of the four. What makes extraction expensive is reaching the database, auth, or the app's
+> inner layers. Small sibling helpers in `server/lib/` do not. **No ADR supersedes ADR-005; this
+> clarifies which of its two phrasings is the rule.**
 
 ### `received_at` is stamped by the route
 

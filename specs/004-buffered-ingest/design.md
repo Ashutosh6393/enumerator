@@ -326,7 +326,7 @@ listed here, there is no test for it, and it does not get built.
 | T-14 | Rate limit caps a site | integration | N+1 events for one site ID → last → 204, queue length is N |
 | T-15 | Rate limit caps an IP across site IDs | integration | N+1 events from one IP spread over two site IDs → limit still applies |
 | T-16 | Limit check runs before hashing | unit | over-limit request → hash function is never called |
-| T-17 | The ingest route stays thin | unit | resolve the route's transitive imports → only the redis client, hash, site cache, shared schema; no Prisma, no auth |
+| T-17 | The ingest route stays thin | unit | resolve the route's transitive imports → **none** reach Prisma/`packages/db`, Better Auth, or `src/server/{controllers,services,repository}` |
 | T-18 | A batch reaches Postgres | integration | 100 entries on the queue → run drain → 100 rows in `raw_events` |
 | T-19 | Replay produces one set of rows | integration | drain the same batch twice → row count unchanged, no duplicates |
 | T-20 | Mid-batch crash loses nothing | integration | entries left on the processing list, worker restarted → every event lands exactly once |
