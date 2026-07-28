@@ -7,7 +7,7 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "typecheck": "turbo run typecheck",
-    "test": "bun test",
+    "test": "turbo run test",
     "docs:sync": "bash .claude/hooks/sync-docs.sh",
     "docs:check": "bash .claude/hooks/sync-docs.sh --check",
     "prepare": "bash .claude/hooks/install-git-hooks.sh"
