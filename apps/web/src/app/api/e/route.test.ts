@@ -78,4 +78,127 @@ describe("POST /api/e", () => {
     const queueLength = await redis.llen(INGEST_QUEUE_KEY);
     expect(queueLength).toBe(0);
   });
+
+  // T-06 — buffered payload carries a server-stamped `receivedAt`: a client
+  // that sends its own (wrong) `receivedAt` must not have it survive. The
+  // composite key is (event_id, received_at), so a client- or worker-supplied
+  // timestamp would silently break the at-least-once guarantee on replay.
+  test("stamps receivedAt itself and ignores a client-supplied value", async () => {
+    const clientSuppliedReceivedAt = "2000-01-01T00:00:00.000Z";
+    const request = new Request("https://example.com/api/e", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: process.env.EXPECTED_ORIGIN ?? "",
+      },
+      body: JSON.stringify({
+        ...validBody(),
+        receivedAt: clientSuppliedReceivedAt,
+      }),
+    });
+
+    const beforePost = Date.now();
+    const response = await POST(request);
+    const afterPost = Date.now();
+
+    expect(response.status).toBe(204);
+
+    const [rawEntry] = await redis.lrange(INGEST_QUEUE_KEY, 0, -1);
+    expect(rawEntry).toBeDefined();
+    const bufferedEvent = JSON.parse(rawEntry as string);
+
+    expect(bufferedEvent.receivedAt).not.toBe(clientSuppliedReceivedAt);
+    const receivedAtMs = new Date(bufferedEvent.receivedAt).getTime();
+    // Within a few seconds of the actual request, not the year 2000.
+    expect(receivedAtMs).toBeGreaterThanOrEqual(beforePost - 5_000);
+    expect(receivedAtMs).toBeLessThanOrEqual(afterPost + 5_000);
+  });
+
+  // T-04 — the IP never survives: a recognisable IP in `x-forwarded-for` must
+  // not appear anywhere in the queued entry, neither as a field nor as a
+  // substring of the serialised payload. Asserting on the full dotted-quad
+  // form only — a lone digit like "0" appears in almost every hex digest by
+  // chance, so a per-octet assertion cannot hold against a correct
+  // implementation (see this spec's Test revisions table).
+  test("never persists the request's IP address in the queued entry", async () => {
+    const clientIp = "203.0.113.55";
+    const request = new Request("https://example.com/api/e", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: process.env.EXPECTED_ORIGIN ?? "",
+        "x-forwarded-for": clientIp,
+      },
+      body: JSON.stringify(validBody()),
+    });
+
+    const response = await POST(request);
+    expect(response.status).toBe(204);
+
+    const [rawEntry] = await redis.lrange(INGEST_QUEUE_KEY, 0, -1);
+    expect(rawEntry).toBeDefined();
+    const bufferedEvent = JSON.parse(rawEntry as string);
+
+    expect(bufferedEvent.ip).toBeUndefined();
+    expect(rawEntry as string).not.toContain(clientIp);
+  });
+
+  // T-07 — malformed body is dropped: a body missing the required `path`
+  // field must not be enqueued, but still returns 204 like every other
+  // outcome.
+  test("does not enqueue a request whose body is missing a required field", async () => {
+    const { path: _path, ...bodyMissingPath } = validBody();
+    const request = new Request("https://example.com/api/e", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: process.env.EXPECTED_ORIGIN ?? "",
+      },
+      body: JSON.stringify(bodyMissingPath),
+    });
+
+    const response = await POST(request);
+    const responseBody = await response.text();
+
+    expect(response.status).toBe(204);
+    expect(responseBody).toBe("");
+
+    const queueLength = await redis.llen(INGEST_QUEUE_KEY);
+    expect(queueLength).toBe(0);
+  });
+
+  // T-09 — unknown fields do not persist: an extra field the schema doesn't
+  // know about is stripped, not grounds for rejecting the whole event (an
+  // earlier revision of the shared schema used `.strict()`, which this test
+  // would have caught). Padded with ordinary printable characters — the
+  // shared schema rejects C0 control characters and DEL in every string
+  // field — and kept under the 8192-byte cap so T-08's guard isn't what
+  // rejects it.
+  test("enqueues the event but strips an unknown field from the queue entry", async () => {
+    const bodyWithUnknownField = {
+      ...validBody(),
+      unknownField: "a".repeat(4000),
+    };
+    const request = new Request("https://example.com/api/e", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: process.env.EXPECTED_ORIGIN ?? "",
+      },
+      body: JSON.stringify(bodyWithUnknownField),
+    });
+
+    const response = await POST(request);
+    expect(response.status).toBe(204);
+
+    const queueLength = await redis.llen(INGEST_QUEUE_KEY);
+    expect(queueLength).toBe(1);
+
+    const [rawEntry] = await redis.lrange(INGEST_QUEUE_KEY, 0, -1);
+    expect(rawEntry).toBeDefined();
+    const bufferedEvent = JSON.parse(rawEntry as string);
+
+    expect(bufferedEvent.unknownField).toBeUndefined();
+    expect(Object.keys(bufferedEvent)).not.toContain("unknownField");
+  });
 });

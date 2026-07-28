@@ -8,7 +8,7 @@ Update it after every task. Never batch updates.
 - **Status:** in-progress
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** tasks 1, 1b, 2, 3, 4, 6 done — **task 5 (the route) is in progress: T-05 green, T-04/T-06/T-07/T-08/T-09 remain for later cycles**
+- **Current task:** all of slice 1 is done (tasks 1, 1b, 2, 3, 4, 5, 6) — **at the slice 1 human gate**. Next is task 7, slice 2.
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -41,7 +41,7 @@ In dependency order. Each task must be independently testable and map to test ID
 | 2 | `apps/web/src/server/lib/env.ts`: Zod env parsed at boot — Redis URL, daily salt, site ID, expected origin | — | — | 1 | `done` | 1/3 | `cf82bc2` |
 | 3 | `apps/web/src/server/lib/redis.ts`: the one shared `ioredis` client, explicit connect timeout and bounded retry, namespaced keys | 2 | — | 1 | `done` | 1/3 | `45ef94a` |
 | 4 | `apps/web/src/server/lib/visitor-hash.ts`: pure `(salt, ip, ua, siteId) → hash` | 2 | T-01, T-02, T-03 | 1 | `done` | 1/3 | `39d706b`, `198a7ca` |
-| 5 | `apps/web/src/app/api/e/route.ts`: size cap → parse → hash → RPUSH → 204. Read the Next 16 docs first | 1, 3, 4 | T-04, T-05, T-06, T-07, T-08, T-09 | 1 | `green` | 1/3 | — |
+| 5 | `apps/web/src/app/api/e/route.ts`: size cap → parse → hash → RPUSH → 204. Read the Next 16 docs first | 1, 3, 4 | T-04, T-05, T-06, T-07, T-08, T-09 | 1 | `done` | 1/3 | `70fac8a`, `2f0ecce`, + this commit |
 | 6 | `apps/web/public/s.js`: pageview only, POST to `/api/e`, `crypto.randomUUID()`, never throws into the console | 5 | — | 1 | `done` | 1/3 | `e4fed7a` |
 | 7 | `apps/web/src/server/lib/origin.ts`: normalise and compare a domain | — | T-11, T-13 | 2 | `pending` | 0/3 | — |
 | 8 | `apps/web/src/server/lib/site-cache.ts`: env-backed lookup behind a `resolveSite(siteId)` seam | 2 | T-10 | 2 | `pending` | 0/3 | — |
@@ -91,7 +91,7 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 
 | Slice | Contains | Files | State | PR |
 |---|---|---|---|---|
-| 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `pending` | — |
+| 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `awaiting review` | — |
 | 2 | Tasks 7–11 — origin, site cache, rate limit, import check | 5 | `pending` | — |
 | 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `pending` | — |
 | 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
@@ -128,6 +128,35 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 ## Session notes
 
 Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-28 — slice 1 complete
+
+- **Done:** task 5. Slice 1 is finished and at the human gate. 42 tests, all green.
+- **Task 5 ran in three cycles, one attempt each:** T-05 (route exists, valid event enqueued),
+  T-08 (8192-byte cap), then T-04/T-06/T-07/T-09 together.
+- **Only T-05 and T-08 were genuine red.** The other four describe behaviour cycle 1 already
+  produced — Zod's default strip, the try/catch, and `receivedAt` being required by
+  `BufferedEventSchema`. They passed on arrival. Rather than pretend otherwise, each was
+  checked for vacuousness, and the two highest-consequence ones were proved by **mutation**:
+  hard-coding `receivedAt` to a fixed date fails T-06, and replacing the visitor hash with the
+  padded IP fails T-04. Both mutations were reverted. This is worth knowing before slice 2 —
+  building a whole happy path in one cycle costs you the red step on everything that falls out
+  of it.
+- **Body size cap is 8192 bytes**, enforced twice: a cheap `Content-Length` short-circuit, then
+  a real `Buffer.byteLength` measurement of the body actually received, because
+  `Content-Length` is client-supplied and can be absent or false.
+- **Client IP comes from `x-forwarded-for`, first hop.** Not specified in `design.md` — see
+  Deferred work in `summary.md`. It is revisited when hosting is decided.
+- **`bun run test` at the repo root is broken and was deliberately left broken.** Bun only
+  loads `.env` from the cwd, so the root suite cannot see `apps/web/.env`, and the route test
+  imports `env.ts` which parses at import time. Verified fix: root `package.json` →
+  `"test": "bun test --env-file=apps/web/.env"` (42 pass; Bun ignores a missing env-file, so a
+  fresh clone still runs). Root `package.json` is **outside slice 1's blast radius**, so this
+  is a decision for the gate, not a change to make quietly. Until then, run tests per
+  workspace: `cd apps/web && bun test`.
+- **The coder agent twice committed source without its test file**, leaving `route.test.ts`
+  untracked. Both commits were corrected before push. Check `git show --stat` after any coder
+  commit.
 
 ### 2026-07-28
 
