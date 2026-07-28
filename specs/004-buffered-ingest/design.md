@@ -181,7 +181,17 @@ Zod, in `packages/shared`, consumed by both `apps/web` and `apps/worker` — the
 validated **on enqueue and on process** (`tech-stack.yaml` → `task_queue.rules`, which
 applies to the buffer payload even though the buffer is not BullMQ).
 
-- `IngestEventSchema` — what the browser sends. `.strict()`, unknown keys dropped.
+- `IngestEventSchema` — what the browser sends. Unknown keys are **dropped**, using Zod's default
+  strip behaviour. An earlier revision of this line said `.strict()`; that contradicted T-09,
+  which asserts that a body carrying an extra field still produces a queue entry and that the
+  entry merely lacks the extra key. `.strict()` would reject the whole event and leave no entry
+  at all. Strip is what is built.
+- **No control characters in any string field.** Every string on the ingest payload is refused if
+  it contains a C0 control character or `DEL` (` `–``, ``). `visitorHash` joins
+  its four inputs with `\0` to stop `("ab","c")` and `("a","bc")` colliding, which only holds if
+  a `\0` cannot appear *inside* an input. The guard belongs at the boundary rather than inside
+  the hash: the hash is a pure function and should not be in the business of distrusting its
+  arguments. See T-25.
 - `BufferedEventSchema` — what goes on the Redis list: the validated event plus
   `receivedAt`, `visitorHash`, `country`. This is the contract between the two apps and the
   reason the schema is shared rather than duplicated.
@@ -257,7 +267,7 @@ Vertical, dependency-ordered, each independently shippable.
 - **Acceptance:** put the script tag on a local page, load it, and `LLEN` on the Redis queue
   list goes from 0 to 1. The entry contains a visitor hash, a server-stamped `receivedAt`, and
   no IP anywhere in it.
-- **Tests:** T-01, T-02, T-03, T-04, T-05, T-06, T-07, T-08, T-09
+- **Tests:** T-01, T-02, T-03, T-04, T-05, T-06, T-07, T-08, T-09, T-25
 
 ### Slice 2 — the route rejects forged and abusive traffic
 
@@ -321,6 +331,7 @@ listed here, there is no test for it, and it does not get built.
 | T-22 | Postgres down loses nothing | integration | DB unreachable → run drain → entries remain recoverable, nothing dropped, retry delay grows |
 | T-23 | Composite key is the real key | integration | insert two rows, same `event_id`, different `received_at` → both persist (proving the key, and why T-19 depends on the route stamping the time) |
 | T-24 | Queue depth is observable | unit | N entries queued → read health → depth is N |
+| T-25 | Control characters never reach the hash | unit | payload whose `siteId`, `path`, `referrer` or `userAgent` contains `\0` or another C0 control character → parse → rejected, so the `\0` delimiter in `visitorHash` cannot be forged across fields |
 
 ### Edge cases and failure modes
 
@@ -374,13 +385,24 @@ All five answered by Ashutosh on 2026-07-27, at the spec gate.
   tsconfig `extends` name, the missing workspace dependency, and the `check-types` / `typecheck`
   task-name mismatch that hid both. `apps/web` now typechecks under `strict`.
 
-## Known environment problem
+## Environment
 
-**`turbo run <anything>` cannot execute on the current machine.** A Windows Application Control
-policy blocks `node_modules/.bun/@turbo+windows-64@2.10.7/.../turbo.exe`, so every task routed
-through Turborepo fails with `spawn UNKNOWN`. `bun x tsc --noEmit` inside `apps/web` works.
+**`turbo run` works.** An earlier revision of this document recorded it as blocked by a Windows
+Application Control policy (`spawn UNKNOWN`). That is no longer true: `bun x turbo run typecheck`
+completes normally (2 packages, ~5s), verified 2026-07-28 during slice 1. The "before you finish"
+checks in `CLAUDE.md` run as written, and no per-workspace fallback is needed.
 
-This predates the spec and is a machine policy, not a repo defect, but it means the "before you
-finish" checks in `CLAUDE.md` cannot run as written. Resolve it — or agree a per-workspace
-fallback such as `bun run --filter '*' <task>` — before slice 1 is called done, because
-otherwise no slice can be verified the way the workflow requires.
+**Redis is hosted, not local.** Development and test point at an Upstash instance over
+`rediss://` (TLS), configured through `REDIS_URL`. `ioredis` handles the scheme without extra
+options. Verified during slice 1: `PING`, `RPUSH`/`LLEN` and `LMOVE` all behave normally, so the
+processing-list semantics ADR-004 depends on are available.
+
+Two consequences worth holding on to:
+
+- **Integration tests cross the internet.** They are slower than a loopback Redis and can be
+  flaky under a tight `commandTimeout`. The 1s ceiling in `lib/redis.ts` is deliberate — ADR-004
+  wants the ingest path to fail fast — so if tests flake, raise the timeout in the *test* setup
+  rather than loosening the production client.
+- **Connection count is capped** on hosted tiers. `lib/redis.ts` caches the client on `globalThis`
+  outside production for exactly this reason: without it, `next dev` opens a new connection on
+  every edit until the cap is hit.
