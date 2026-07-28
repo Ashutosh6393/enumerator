@@ -41,7 +41,11 @@ trap 'rm -rf "$tmp"' EXIT
     [ -d "$group" ] || continue
     echo "$group/"
     for d in "$group"/*/; do
-      [ -d "$d" ] || continue
+      # A workspace is a directory with a package.json, not just any directory.
+      # Switching branches leaves behind node_modules and .turbo for workspaces
+      # that only exist on the other branch, and treating those as real listed a
+      # package that isn't there — which CI then failed on, or worse, committed.
+      [ -f "$d/package.json" ] || continue
       n=$(basename "$d")
       desc=""
       if [ -f "$d/package.json" ]; then
