@@ -1,8 +1,14 @@
 import { env } from "./env";
 
 export type Site = {
-  expectedOrigin: string;
+  registeredDomain: string;
 };
+
+// Derived once at module load, not per-request: env.ts has already
+// guaranteed EXPECTED_ORIGIN parses as a URL, so this can't throw here.
+// Named registeredDomain, not expectedOrigin, because it holds a bare host
+// (no scheme, no port) — that's what originMatches() compares against.
+const registeredDomain = new URL(env.EXPECTED_ORIGIN).hostname;
 
 /**
  * Resolves a site ID to the site's config. ADR-011 defers the real `sites`
@@ -14,5 +20,5 @@ export type Site = {
 export function resolveSite(siteId: string): Site | undefined {
   if (siteId !== env.SITE_ID) return undefined;
 
-  return { expectedOrigin: env.EXPECTED_ORIGIN };
+  return { registeredDomain };
 }

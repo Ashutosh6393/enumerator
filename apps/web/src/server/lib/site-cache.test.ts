@@ -9,11 +9,13 @@ import { resolveSite } from "./site-cache";
 // EXPECTED_ORIGIN hold in env, sourced from `env` rather than hard-coded so
 // this test doesn't drift from the fixture.
 describe("resolveSite", () => {
-  test("resolves the site registered in env, carrying its expected origin", () => {
+  test("resolves the site registered in env, carrying its bare registered domain", () => {
     const site = resolveSite(env.SITE_ID);
 
     expect(site).toBeDefined();
-    expect(site?.expectedOrigin).toBe(env.EXPECTED_ORIGIN);
+    // registeredDomain is the bare host (no scheme, no port, no trailing
+    // slash) — derived once at module load, not per-request in the route.
+    expect(site?.registeredDomain).toBe(new URL(env.EXPECTED_ORIGIN).hostname);
   });
 
   // T-10 (unit half) — unknown site ID is dropped: the seam must return

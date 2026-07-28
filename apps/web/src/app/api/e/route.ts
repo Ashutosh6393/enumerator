@@ -51,11 +51,7 @@ export async function POST(request: Request): Promise<Response> {
     // from a forged one made outside a browser (e.g. curl) — treat a missing
     // header as a mismatch, not as something to pass through.
     const origin = request.headers.get("origin") ?? undefined;
-    // expectedOrigin is stored as a full origin (scheme included, e.g.
-    // "https://example.com"); originMatches compares against a bare host, so
-    // strip the scheme/port here before handing it off.
-    const registeredDomain = new URL(site.expectedOrigin).hostname;
-    if (!originMatches(origin, registeredDomain)) {
+    if (!originMatches(origin, site.registeredDomain)) {
       return new Response(null, { status: 204 });
     }
 

@@ -19,7 +19,11 @@ const EnvSchema = z.object({
   // accept events for, and the origin it is allowed to post from, come from
   // env at this step.
   SITE_ID: z.string().min(1),
-  EXPECTED_ORIGIN: z.string().min(1),
+  // Validated as a real URL (protocol only — no hostname restriction, since
+  // that would reject "http://localhost" used in development) at boot, so a
+  // bare domain fails the process at startup instead of throwing inside the
+  // route's try/catch, where it would be silently turned into a 204.
+  EXPECTED_ORIGIN: z.url({ protocol: /^https?$/ }),
 
   // Starting numbers (600/min per site, 120/min per IP), tunable via env
   // without a code change. Neither design.md nor ADR-008 states a figure,
