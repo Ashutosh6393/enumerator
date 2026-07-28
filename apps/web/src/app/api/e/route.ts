@@ -1,4 +1,5 @@
 import { BufferedEventSchema, IngestEventSchema } from "@enumerator/shared";
+import { clientIp } from "../../../server/lib/client-ip";
 import { getDailySalt } from "../../../server/lib/env";
 import { INGEST_QUEUE_KEY, redis } from "../../../server/lib/redis";
 import { visitorHash } from "../../../server/lib/visitor-hash";
@@ -32,9 +33,7 @@ export async function POST(request: Request): Promise<Response> {
 
     // The IP is an input to the hash and nothing else — it must never reach
     // the queue payload, a log, or a response.
-    const ip = (
-      (request.headers.get("x-forwarded-for") ?? "").split(",")[0] ?? ""
-    ).trim();
+    const ip = clientIp(request.headers);
     const userAgent = request.headers.get("user-agent");
 
     const bufferedEvent = BufferedEventSchema.parse({
