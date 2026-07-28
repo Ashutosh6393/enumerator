@@ -13,6 +13,13 @@
     "typecheck": {
       "dependsOn": ["^typecheck"]
     },
+    "test": {
+      "dependsOn": ["^test"],
+      // Never cache. Tests here hit a real Redis and, from slice 3, a real
+      // Postgres — a cached pass would hide a failure against a service whose
+      // state changed since the last run.
+      "cache": false
+    },
     "dev": {
       "cache": false,
       "persistent": true
