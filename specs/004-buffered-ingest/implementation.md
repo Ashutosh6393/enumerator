@@ -46,7 +46,7 @@ In dependency order. Each task must be independently testable and map to test ID
 | 7 | `apps/web/src/server/lib/origin.ts`: normalise and compare a domain | — | T-11, T-13 | 2 | `pending` | 0/3 | — |
 | 8 | `apps/web/src/server/lib/site-cache.ts`: env-backed lookup behind a `resolveSite(siteId)` seam | 2 | T-10 | 2 | `pending` | 0/3 | — |
 | 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3 | T-14, T-15 | 2 | `pending` | 0/3 | — |
-| 10 | Wire checks 3–5 into the route in ADR-008's order | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `pending` | 0/3 | — |
+| 10 | Wire checks 3–5 into the route in ADR-008's order — **one check per cycle, not all three at once** | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `pending` | 0/3 | — |
 | 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2 | `pending` | 0/3 | — |
 | 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `pending` | 0/3 | — |
 | 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `pending` | 0/3 | — |
@@ -56,9 +56,18 @@ In dependency order. Each task must be independently testable and map to test ID
 | 17 | Retry with growing delay when Postgres is unreachable; leave entries recoverable | 15 | T-22 | 4 | `pending` | 0/3 | — |
 | 18 | `apps/worker/src/health.ts`: expose and log queue depth | 15 | T-24 | 4 | `pending` | 0/3 | — |
 
-**Task 5 is the one to watch.** It carries six test IDs and touches the Next.js API most likely
-to differ from training data. If it needs a third attempt, split it — parse-and-respond first,
-hash-and-enqueue second — rather than spending the budget.
+**Task 5 is done.** It cost one attempt per cycle and never came near the budget. What it did
+cost was the red step: see the slice 1 session note.
+
+**Task 9 is blocked on a decision, not on code.** The per-IP rate limit is keyed on an IP the
+route reads from `x-forwarded-for`, which a caller can forge. A limiter keyed on a value the
+attacker controls is not a limiter, so T-15 would pass while the property it names is false.
+Settle the reopened question in `design.md` **before** writing task 9, not after.
+
+**Task 10 wires three checks into one route.** Build them one per cycle — site cache, then
+origin, then rate limit — each with its own failing test first. Wiring all three at once turns
+T-10, T-12, T-14, T-15 and T-16 green simultaneously and you lose the red step on every one of
+them, which is exactly what happened to four of task 5's six test IDs.
 
 **Task 13 carries a deferred decision.** The `dev` script is settled (`bun run --watch` under
 `turbo run dev`). **Where the worker runs in production is not, and must be raised when this
