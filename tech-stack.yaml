@@ -13,8 +13,8 @@
 # Rule 4 is the one that matters. An agent quietly adding a dependency is how a
 # stack becomes four state libraries and two date libraries.
 
-version: 4
-updated: 2026-07-27
+version: 5
+updated: 2026-07-28
 
 # ---------------------------------------------------------------------------
 # Principles
@@ -264,6 +264,33 @@ web:
       - Server data lives here and is never mirrored into Zustand.
 
 # ---------------------------------------------------------------------------
+# Deployment
+# ---------------------------------------------------------------------------
+deployment:
+  target:
+    name: Vercel
+    required: true
+    adr: docs/adr/015-vercel-hosting-trusted-client-ip.md
+    rules:
+      - >-
+        The client IP is read from the `x-forwarded-for` header, which Vercel overwrites
+        at its edge to prevent spoofing. Read it through the one accessor in
+        `apps/web/src/server/lib/client-ip.ts`, never directly from a route.
+      - >-
+        Do NOT use `x-vercel-forwarded-for` for the client IP. Despite the name it is the
+        header Vercel does NOT overwrite when a proxy sits on top, so it carries whatever
+        an upstream sent. Using it reintroduces the spoofing ADR-015 closed.
+      - >-
+        Never enable Vercel Enterprise's "trusted proxy" add-on without superseding
+        ADR-015 — it re-enables a caller-supplied X-Forwarded-For and silently breaks
+        both the per-IP rate limit and unique-visitor counts.
+    notes:
+      - >-
+        The worker (apps/worker) is a persistent process and does not fit Vercel's request
+        model. Where it runs is still open — see task 13 in
+        specs/004-buffered-ingest/implementation.md.
+
+# ---------------------------------------------------------------------------
 # Not chosen yet — ask before picking
 # ---------------------------------------------------------------------------
 # Common needs with no default. If a project needs one, propose options to the user
@@ -276,7 +303,7 @@ undecided:
   - analytics
   - feature flags
   - CI/CD provider
-  - hosting / deploy target
+  - where the worker process runs (the web app is Vercel — see `deployment`)
   - i18n
 
 # ---------------------------------------------------------------------------

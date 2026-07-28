@@ -151,16 +151,12 @@ first.
 
 ## Deferred work
 
-1. **The client IP source is an assumption, not a spec decision.** `design.md` never says where
-   the IP comes from; this slice reads the first hop of `x-forwarded-for`. That header is
-   client-supplied and trivially spoofable unless something in front of the app overwrites it,
-   and nothing does yet — `hosting / deploy target` is still `undecided` in `tech-stack.yaml`.
-   A spoofed IP changes the visitor hash, so an attacker could inflate unique-visitor counts.
-   The usual fix is a host-provided header (`x-vercel-forwarded-for`, `CF-Connecting-IP`), which
-   only becomes available once a host is chosen. Flagged here so it is not forgotten then.
+1. ~~**The client IP source is an assumption, not a spec decision.**~~ **Resolved in slice 2**
+   by [ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md) — see that section
+   above. Left struck-through rather than deleted so the original concern stays legible.
 2. **The 8192-byte body cap is an implementation choice, not a spec number.** `design.md` says
    there is a cap; it does not say what. 8192 was picked to sit comfortably above the ~4.3 KB
-   body T-09 requires to still be enqueued.
+   body T-09 requires to still be enqueued. Still open — untouched this slice.
 3. **`bun run test` at the repo root is broken, and was deliberately left broken.** Bun only
    loads `.env` from the current working directory, so the root suite cannot see
    `apps/web/.env`, and `route.test.ts` imports `env.ts`, which parses env at import time — the
@@ -168,7 +164,23 @@ first.
    `"test": "bun test --env-file=apps/web/.env"`, which gives 42 pass; Bun silently ignores a
    missing env-file, so a fresh clone still runs. Root `package.json` is **outside slice 1's
    blast radius**, so it was not touched. This needs a decision at the gate, not a quiet fix.
-   Until then, run per workspace.
+   Until then, run per workspace. **Still open — root `package.json` was touched this slice
+   only to add `check-ingest-imports`, not this fix.**
+4. **The import checker's documented limits, from its own header comment.** Only a single
+   `"key/*": ["target/*"]` wildcard mapping per `paths` entry is resolved — additional fallback
+   targets in the array are ignored. `tsconfig` `extends` chains are not walked —
+   `baseUrl`/`paths` must be declared directly in the tsconfig found above the importing file.
+   No `node_modules/@types` resolution, no full TS module-resolution algorithm. Proportional to
+   what this repo's tsconfigs actually use today; would need revisiting if that changes.
+5. **`x-vercel-ip-country` may remove the open IP-to-country database question entirely.**
+   ADR-015 notes this without deciding it — country resolution (build step 6) can likely read
+   a Vercel-provided header instead of standing up a database, now that Vercel is the confirmed
+   host. Not decided here; flagged so build step 6 checks it before reaching for a database.
+6. **Where the worker runs in production is still undecided**, and is now the *only* entry
+   left `undecided` under `hosting` in `tech-stack.yaml` (ADR-015 settled the app's own host).
+   Vercel's request-response model doesn't fit a persistent polling loop, so this isn't free —
+   task 13 (slice 3) is required to raise it rather than assume a shape, per
+   `implementation.md`'s note on that task.
 
 ---
 
@@ -184,3 +196,261 @@ The `check-test-count.sh` baseline is still **32**, recorded at the start of thi
 stored untracked in `.claude/.test-count-baseline`. It is deliberately not re-recorded here:
 the guard's job is to prove the count never dropped during the slice, which it did not
 (32 → 38). Re-baseline at the start of slice 2, not at the end of slice 1.
+
+---
+
+# Slice 2 — the route rejects forged and abusive traffic
+
+- **Slice:** 2 of 4 (**complete**) · **Branch:** `feat/ingest-guards`
+- **Spec:** `design.md` · **ADRs touched:** `docs/adr/015-vercel-hosting-trusted-client-ip.md`
+  (new)
+- **Tasks:** 7, 8, 8b, 9, 10, 10b — all `done`
+- **Tests:** 38 → 69 declarations (`check-test-count.sh` exit 0, nothing dropped), running as
+  **44 (`apps/web`) + 29 (`packages/shared`) = 73 tests, 0 failures.** `bun x tsc --noEmit`
+  clean in `apps/web`. `bun run docs:check` clean. **Test revisions this slice: 2** — see
+  below, conspicuously.
+- **Size: 7 non-test files, 199 lines added / 10 deleted**, excluding tests, docs and specs.
+  Limit is 5–7 files / 500 lines. **Inside the limit** — see "Slice size" below for why that
+  wasn't true on the first pass.
+
+---
+
+> **Task 11 (the ingest import-graph CI check) was split out of this slice into its own PR,
+> `feat/ingest-import-check`, stacked on this branch.** It is not in this diff — nothing here
+> touches `scripts/`, `turbo.json`, or root `package.json`. Review and merge this PR first,
+> then that one.
+
+---
+
+## TL;DR
+
+**Three kinds of traffic that used to get through now get silently dropped: a forged
+`Origin`, an unknown site ID, and anyone past a rate limit.** That was slice 1's stated risk —
+a public endpoint with no rate limit — and it is now closed. Every rejection still returns
+204 with an empty body, identical to slice 1 and to a real success, per ADR-004.
+
+One thing happened alongside the code that a reviewer needs to see before approving this: the
+deploy target got picked mid-slice to answer "where does a trusted IP come from"
+([ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md)) — read that section below.
+
+---
+
+## What changed
+
+| File | Reason |
+|---|---|
+| `apps/web/src/server/lib/origin.ts` | New. `originMatches(origin, registeredDomain)` — normalises scheme, `www.`, trailing slash and default port, then compares hosts exactly (no subdomain match). A missing `Origin` header is treated as a mismatch, not passed through — it's indistinguishable from a non-browser forgery. |
+| `apps/web/src/server/lib/site-cache.ts` | New. `resolveSite(siteId)` — env-backed lookup behind a function seam, so build step 5's real `sites` table (ADR-011) swaps in without touching the route. Derives `registeredDomain` from `EXPECTED_ORIGIN` once at module load, not per request (task 10b — see the bug below). |
+| `apps/web/src/server/lib/client-ip.ts` | New. The **one** place that reads a client-IP header. Everything else — the hash, the rate limiter — calls this instead of touching `request.headers` directly, so the trust assumption in ADR-015 has exactly one place to be reviewed. |
+| `apps/web/src/server/lib/rate-limit.ts` | New. `isRequestAllowed(key, limit, windowSeconds)` — a fixed-window Redis counter (`INCR` + `EXPIRE` on first hit). Used twice per request: once keyed on site ID, once on IP, per ADR-008 ("a per-site limit alone caps nothing, because the site ID is public"). |
+| `apps/web/src/server/lib/env.ts` | `EXPECTED_ORIGIN` changed from a bare string to `z.url()` (fails boot on a bare domain instead of failing per-request — task 10b). Gained `RATE_LIMIT_PER_SITE` (default 600) and `RATE_LIMIT_PER_IP` (default 120), both env-overridable. **Outside slice 2's stated blast radius in `design.md`** — flagged below. |
+| `apps/web/src/app/api/e/route.ts` | Modified. Three new guards wired in, cheapest first (ADR-008): unknown site → origin mismatch → rate limit (site, then IP) → existing hash/push path. Rate limit runs before the hash, so an over-limit request never pays for a hash it's about to discard (T-16). |
+| `tech-stack.yaml` | Version 4 → 5. Adds a `deployment` section naming Vercel; drops `hosting / deploy target` from `undecided` (ADR-015). |
+
+Supporting, not part of the reviewable surface: `specs/004-buffered-ingest/{design.md,
+implementation.md}` (spec bookkeeping, the resolved IP question), `docs/adr/015-vercel-hosting-trusted-client-ip.md` (new ADR).
+
+### How it fits together
+
+`client-ip.ts` and `site-cache.ts` are independent lookups the route calls before doing any
+real work. `origin.ts` compares what the request claims against what `site-cache.ts` says is
+registered. `rate-limit.ts` is a plain counter that doesn't know or care what it's counting —
+the route supplies the key twice.
+
+---
+
+## QA
+
+**Is the slice-2 acceptance criterion in `design.md` actually met?**
+`design.md` states it as one sentence covering two things: *"An event with a forged origin,
+an unknown site ID, or beyond the rate limit gets 204 and is not enqueued. The import check
+fails CI if the route imports Prisma."*
+
+- **The first half — yes, met by this PR.** T-10 (unknown site), T-12 (origin mismatch),
+  T-14/T-15 (rate limit) all pass, and the route diff shows each guard returning `204` before
+  the `RPUSH` line is ever reached.
+- **The second half — not met by this PR, plainly.** The import checker
+  (`scripts/check-ingest-imports.ts`) lives on `feat/ingest-import-check`, stacked on this
+  branch, and touches none of this diff. It ships in that follow-up PR. Do not approve this
+  PR on the assumption the import check already exists — it doesn't, yet.
+
+**What happens when it fails?**
+Same as slice 1: every rejection is 204 with an empty body, indistinguishable from success
+from outside. Nothing new here — the three new guards just add more ways to reach that same
+outcome.
+
+**Does this touch existing behaviour?**
+The route's happy path (valid event → hash → `RPUSH` → 204) is unchanged. What's new is
+everything that now gets rejected before reaching it. `client-ip.ts` reads the same header
+slice 1 already read (`x-forwarded-for`, first hop) — ADR-015 does not change that value, it
+documents why trusting it is now justified (see below).
+
+**Any data migration?**
+None — same as slice 1.
+
+**Any auth implication?**
+No new auth. The rate limit and origin check are anti-abuse controls, not authentication —
+`resolveSite` still grants no authority, per ADR-008 and ADR-011.
+
+**Deployment risk from slice 1 — is it closed?**
+**Yes.** `design.md`'s risk table named "a public endpoint ships in slice 1 with no rate
+limit" as the reason slice 1 could not go anywhere reachable until slice 2 landed. Slice 2 is
+what closes it: origin check, site validation, and both rate limits are now live in the same
+route. The human-call mitigation in that risk row is satisfied.
+
+---
+
+## ADR-015 — the deploy target got picked mid-slice, to answer one question
+
+Task 9 (the per-IP rate limit) was blocked: `design.md` never says where the route's trusted
+client IP comes from, and a limiter keyed on a value the caller controls isn't a limiter —
+T-15 would have passed while the property it names was false.
+
+**Resolved by choosing Vercel as the deploy target.** Vercel overwrites `x-forwarded-for` at
+its edge and does not forward external IPs, specifically to prevent spoofing — so the header
+becomes a platform guarantee instead of a client claim.
+
+**Slice 1's runtime behaviour did not change.** The route reads the same header, the same
+way, it always did. What changed is that the trust assumption is now written down (ADR-015)
+and confined to one accessor (`client-ip.ts`, task 8b) instead of being an unstated
+assumption sitting in the route.
+
+**The trap worth knowing, because the name invites the wrong choice:** `x-vercel-forwarded-for`
+is *not* the hardened header, despite reading that way. Vercel documents it as the one it does
+**not** overwrite when a proxy sits in front — it exists to preserve what an upstream proxy
+saw. Reading it would reintroduce exactly the spoofing path this ADR closes. The ADR also
+notes Vercel Enterprise's "trusted proxy" add-on would silently re-enable a caller-supplied
+header if ever turned on — it isn't, and doing so would require superseding ADR-015.
+
+---
+
+## Test revisions — two this slice, all disclosed with justification
+
+`.claude/rules/testing.md` treats every test revision as needing extra scrutiny. Full text is
+in `implementation.md`'s Test revisions table; summarised here:
+
+1. **Redis teardown fix** (`route.test.ts`, `rate-limit.test.ts`) — removed `redis.disconnect()`
+   from both `afterAll` blocks. `redis` is a process-wide singleton shared across every test
+   file in one `bun test` run; adding `rate-limit.test.ts` exposed a race where whichever
+   file's teardown ran first closed the connection out from under the other. **No assertion
+   changed** — this is teardown plumbing, confirmed not to leak (clean exit, no hanging socket,
+   verified across three consecutive full-suite runs).
+2. **`site-cache.test.ts` rename** — the assertion moved from comparing against the raw
+   `EXPECTED_ORIGIN` string to comparing against its parsed hostname. This is not cosmetic: see
+   the bug below. **Approved by the human as task 10b.**
+
+Both were reviewed and approved per the session notes in `implementation.md`. Neither weakens
+what's being asserted — the Redis fix removes teardown that was actively breaking unrelated
+tests, and the site-cache rename makes the assertion match a bug fix that had to happen
+anyway.
+
+*(The third revision on record, the `visitor-hash.test.ts` substring assertion and the
+`event.test.ts` octal-escape fix, both landed in slice 1 and are unchanged this slice — listed
+here only because `implementation.md`'s Test revisions table is cumulative across slices.)*
+
+---
+
+## A real bug was found and fixed mid-slice (task 10b)
+
+`route.ts` was calling `new URL(site.expectedOrigin).hostname` **on every request**. `new
+URL()` throws on a bare domain (no scheme) — and because the route catches every error and
+turns it into a 204, that throw was indistinguishable from success. **A misconfigured
+`EXPECTED_ORIGIN` (missing `https://`) would have silently dropped 100% of traffic**, with
+nothing failing loudly anywhere.
+
+Fixed by moving the parse to boot time: `env.ts` now validates `EXPECTED_ORIGIN` with
+`z.url({ protocol: /^https?$/ })`, so a bad value crashes the process at startup instead of
+failing silently on every request forever. `site-cache.ts` derives the bare hostname once, at
+module load, instead of per request. This is the fix behind test revision #2 above — the old
+assertion compared against the raw origin string and could not have caught this class of bug.
+
+---
+
+## T-15 is tested narrower than `design.md` describes
+
+The design row for T-15 reads *"one IP across two site IDs."* The test as written seeds the
+per-site counter and per-IP counter separately for a **single** site, because only one site
+exists until ADR-011's `sites` table lands (build step 5), and the site-ID check runs before
+the rate limit — so a genuinely second site ID never reaches the limiter today, no matter how
+the test is shaped. This is disclosed in the test's own comment, not hidden.
+
+**What it does prove:** the per-IP limit is not just riding on the per-site limit — the test
+resets the site counter between requests while leaving the IP counter alone, and the IP limit
+still bites. **What it can't prove yet:** that the property holds *across* two real sites.
+**Revisit when the `sites` table lands.**
+
+---
+
+## The rate limit numbers are guesses
+
+`600` requests/minute per site, `120`/minute per IP, `60`-second window. **Neither `design.md`
+nor ADR-008 states a figure anywhere.** They were picked as defaults (env-overridable via
+`RATE_LIMIT_PER_SITE` / `RATE_LIMIT_PER_IP`) so a fresh clone runs without extra config. This
+is not a code question — it wants a real answer from whoever owns the abuse-tolerance
+tradeoff before this is pointed at real traffic.
+
+---
+
+## Slice size — inside the limit, after a split
+
+`.claude/rules/git.md`: max 5–7 files (excluding tests), max 500 lines. **This slice is 7
+non-test files and 199 lines.**
+
+It did not start there. Built as one slice it came to 10 files and 521 lines, over on both
+counts, so **task 11 (the ingest import check) was split out into its own PR** — see slice 2b.
+That removed `scripts/check-ingest-imports.ts`, `turbo.json`, and root `package.json` from this
+diff, and the two PRs are each independently reviewable and independently revertible.
+
+The 7 here are the four new `server/lib` modules, the `route.ts` change, `env.ts`, and
+`tech-stack.yaml`. Two of those were not in `design.md`'s estimate of 5: `client-ip.ts` arrived
+with ADR-015, and `env.ts` changed for the rate-limit defaults and the task 10b boot fix. Both
+are explained above, but neither was planned — worth a look for that reason alone.
+
+---
+
+## `env.ts` was modified — also outside slice 2's stated blast radius
+
+`design.md`'s slice-2 blast radius names `apps/web/src/server/lib/{site-cache,origin,
+rate-limit,client-ip}.ts` and `route.ts` — not `env.ts`. (It also names
+`scripts/check-ingest-imports.ts`, which is task 11 and ships in the follow-up PR, not this
+one.) `env.ts` changed for two reasons, both load-bearing: the rate-limit defaults (above) had to live
+somewhere validated, and the `EXPECTED_ORIGIN` boot-time fix (task 10b, above) had to live in
+the one place that already parses env once at import time. Worth a deliberate look since it
+wasn't planned.
+
+---
+
+## Verify it yourself
+
+```bash
+cd apps/web && bun test                              # expect 44 pass, 0 fail
+cd apps/web && bun x tsc --noEmit                     # expect clean
+cd packages/shared && bun test                        # expect 29 pass, 0 fail
+```
+
+End to end, on top of slice 1's steps: `POST /api/e` with a body missing `Origin`, or with
+`Origin: https://not-your-site.example`, or with `siteId` unset in `SITE_ID` — each should
+return `204` with an empty body and `LLEN` on the Redis queue should **not** increase. Then
+fire the same valid request more than `RATE_LIMIT_PER_SITE` times in the configured window —
+the last one should still be `204`, but the queue length should stop growing.
+
+**Failure case to check by hand:** set `EXPECTED_ORIGIN=example.com` (no scheme) in
+`apps/web/.env` and start the server. It should refuse to boot with a Zod validation error,
+not start and then silently 204 every request — that's the bug task 10b fixed.
+
+---
+
+## Documentation updated
+
+- [x] `specs/004-buffered-ingest/implementation.md` — tasks 7–10b marked `done`; tasks 11 and
+      11b marked `pending` here with a note that they ship on `feat/ingest-import-check`
+      (slice 2b), not this branch; the PR slices table split accordingly. Shipped alongside
+      the code, same commits.
+- [x] `specs/004-buffered-ingest/design.md` — the client-IP risk row struck through and
+      resolved, the reopened-question section added and closed, slice 2's blast-radius note
+      updated for `client-ip.ts`.
+- [x] `docs/adr/015-vercel-hosting-trusted-client-ip.md` — new ADR, accepted.
+- [x] `tech-stack.yaml` — version 5, `deployment` section added.
+
+`specs/004-buffered-ingest/CLAUDE.md` is **not** touched on this branch — the deny-list
+decision it records belongs to task 11's resolution, which lives on `feat/ingest-import-check`.

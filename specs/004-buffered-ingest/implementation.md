@@ -8,7 +8,7 @@ Update it after every task. Never batch updates.
 - **Status:** in-progress
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** slice 1 is **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3)). Next is task 7, slice 2 — but read the blocker below first.
+- **Current task:** slice 1 is **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3)). Slice 2 is in progress, starting at task 7. **Nothing is blocked** — the IP question was answered on 2026-07-28 by [ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md).
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -43,11 +43,13 @@ In dependency order. Each task must be independently testable and map to test ID
 | 4 | `apps/web/src/server/lib/visitor-hash.ts`: pure `(salt, ip, ua, siteId) → hash` | 2 | T-01, T-02, T-03 | 1 | `done` | 1/3 | `39d706b`, `198a7ca` |
 | 5 | `apps/web/src/app/api/e/route.ts`: size cap → parse → hash → RPUSH → 204. Read the Next 16 docs first | 1, 3, 4 | T-04, T-05, T-06, T-07, T-08, T-09 | 1 | `done` | 1/3 | `70fac8a`, `2f0ecce`, + this commit |
 | 6 | `apps/web/public/s.js`: pageview only, POST to `/api/e`, `crypto.randomUUID()`, never throws into the console | 5 | — | 1 | `done` | 1/3 | `e4fed7a` |
-| 7 | `apps/web/src/server/lib/origin.ts`: normalise and compare a domain | — | T-11, T-13 | 2 | `pending` | 0/3 | — |
-| 8 | `apps/web/src/server/lib/site-cache.ts`: env-backed lookup behind a `resolveSite(siteId)` seam | 2 | T-10 | 2 | `pending` | 0/3 | — |
-| 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3 | T-14, T-15 | 2 | `pending` | 0/3 | — |
-| 10 | Wire checks 3–5 into the route in ADR-008's order — **one check per cycle, not all three at once** | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `pending` | 0/3 | — |
-| 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2 | `pending` | 0/3 | — |
+| 7 | `apps/web/src/server/lib/origin.ts`: normalise and compare a domain | — | T-11, T-13 | 2 | `done` | 1/3 | `1ee4693` |
+| 8 | `apps/web/src/server/lib/site-cache.ts`: env-backed lookup behind a `resolveSite(siteId)` seam | 2 | T-10 (unit half) | 2 | `done` | 1/3 | `afb1f22` |
+| 8b | `apps/web/src/server/lib/client-ip.ts`: the one reader of the trusted IP header (ADR-015) | — | — | 2 | `done` | 1/3 | `5a4179d` |
+| 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3, 8b | T-14, T-15 (module half) | 2 | `done` | 1/3 | `38b2a86` |
+| 10 | Wire checks 3–5 into the route in ADR-008's order — **one check per cycle, not all three at once** | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `done` | 1/3 per cycle | next commit |
+| 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2b | `pending` | 0/3 | — |
+| 11b | Resolve `tsconfig` path aliases in the checker; cover the directory branch of the deny-list | 11 | T-17 | 2b | `pending` | 0/3 | — |
 | 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `pending` | 0/3 | — |
 | 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `pending` | 0/3 | — |
 | 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19, T-23 | 3 | `pending` | 0/3 | — |
@@ -59,15 +61,25 @@ In dependency order. Each task must be independently testable and map to test ID
 **Task 5 is done.** It cost one attempt per cycle and never came near the budget. What it did
 cost was the red step: see the slice 1 session note.
 
-**Task 9 is blocked on a decision, not on code.** The per-IP rate limit is keyed on an IP the
-route reads from `x-forwarded-for`, which a caller can forge. A limiter keyed on a value the
-attacker controls is not a limiter, so T-15 would pass while the property it names is false.
-Settle the reopened question in `design.md` **before** writing task 9, not after.
+**Task 9 was unblocked on 2026-07-28.** The per-IP rate limit is keyed on the IP the route reads
+from `x-forwarded-for`. That header is forgeable in general, but **not on Vercel**, which
+overwrites it at the edge specifically to stop spoofing. Vercel is now the deploy target
+([ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md), `tech-stack.yaml` v5), so
+T-15 tests a real property. Task 8b confines the header read to one accessor before task 9 keys
+a limiter on it — **do not read an IP header anywhere else**, and do not switch to
+`x-vercel-forwarded-for`, which is the header Vercel does *not* overwrite.
 
 **Task 10 wires three checks into one route.** Build them one per cycle — site cache, then
 origin, then rate limit — each with its own failing test first. Wiring all three at once turns
 T-10, T-12, T-14, T-15 and T-16 green simultaneously and you lose the red step on every one of
 them, which is exactly what happened to four of task 5's six test IDs.
+
+**Tasks 11 and 11b are marked `pending` here, but the code exists and is green** on
+`feat/ingest-import-check`, stacked on `feat/ingest-guards`. Slice 2 came to 10 non-test
+files / 521 lines when built as one PR — over the 5–7 file / 500-line limit in
+`.claude/rules/git.md` — so task 11's checker was split into its own PR (slice 2b). This
+table tracks what has landed on `feat/ingest-guards`; it will flip to `done` when slice 2b
+merges.
 
 **Task 13 carries a deferred decision.** The `dev` script is settled (`bun run --watch` under
 `turbo run dev`). **Where the worker runs in production is not, and must be raised when this
@@ -101,7 +113,8 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 | Slice | Contains | Files | State | PR |
 |---|---|---|---|---|
 | 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `merged` | [#3](https://github.com/Ashutosh6393/enumerator/pull/3) |
-| 2 | Tasks 7–11 — origin, site cache, rate limit, import check | 5 | `pending` | — |
+| 2 | Tasks 7–10b — origin, site cache, client IP, rate limit | 7 | `in-progress` | — |
+| 2b | Tasks 11, 11b — import graph CI check, stacked on slice 2 (`feat/ingest-import-check`) | 3 | `in-progress` | — |
 | 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `pending` | — |
 | 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
 
@@ -113,17 +126,62 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 
 ## Blocked
 
-**Task 9 is blocked on a decision, not on code — resolve before starting slice 2.**
+**Nothing is blocked.** Slice 2 (tasks 7–10b) is complete and at the human gate.
 
-The per-IP rate limit is keyed on an IP the route reads from `x-forwarded-for`, a header the
-caller supplies. With no trusted proxy in front, an attacker rotates it and the limit never
-fires, so T-15 ("caps an IP across site IDs") would pass while the property it names is false.
+**Tasks 11 and 11b are not in this slice.** They are written, green, and waiting on
+`feat/ingest-import-check`, which stacks on this branch and ships as slice 2b. They were split
+out because slice 2 built as one came to 10 non-test files and 521 lines, over the 5–7 file /
+500-line rule in `.claude/rules/git.md`. Split, this slice is 7 files / 199 lines and slice 2b
+is 3 files / 322 lines — both inside the limit, both independently revertible.
 
-See the reopened question in `design.md`. It needs an answer — a host-provided header, or a
-trusted-proxy-count rule — before task 9 is written. Tasks 7, 8 and 10 are unaffected and may
-start.
+### Open for the gate
+
+**There is no CI in this repo.** No `.github/workflows`, and `CI/CD provider` is still
+`undecided` in `tech-stack.yaml`. The import check in slice 2b works and fails correctly, but
+**nothing runs it on a pull request**, so the ADR-005 tripwire does not block a merge yet.
+`design.md`'s slice 2 acceptance criterion says "the import check fails CI" — the check will
+exist once slice 2b lands; the CI does not exist at all. Worth settling before either PR is
+called done.
+
+### Resolved 2026-07-29 — the T-17 allowlist contradiction
+
+Recorded because the reasoning matters more than the outcome.
+
+`T-17` and this spec's `CLAUDE.md` said the route may import **only** the Redis client, the
+visitor hash, the site cache, and the shared schema. The route reached eight imports:
+
+| Import | On the allowlist? |
+|---|---|
+| `@enumerator/shared` | yes |
+| `server/lib/redis` | yes |
+| `server/lib/site-cache` | yes |
+| `server/lib/visitor-hash` | yes |
+| `server/lib/origin` | **no** |
+| `server/lib/rate-limit` | **no** |
+| `server/lib/client-ip` | **no** |
+| `server/lib/env` | **no** |
+
+All four unlisted ones are slice 2 modules that `design.md` planned by name, and `env` was
+already imported for `getDailySalt` in slice 1. **The allowlist was written before slice 2's
+modules were enumerated — it was never updated.** Writing the check against its literal wording
+would fail CI on exactly the code the spec asked for.
+
+What ADR-005 protects is not "four imports" — it is that the route never reaches Prisma, Better
+Auth, or `src/server/{controllers,services,repository}`, the things that make extraction
+expensive. **Answer: it is a deny-list.** ADR-005's own rule already says so ("must not import
+anything from the rest of the app. No ORM, no auth code, no shared services"); the four-item
+sentence beside it is illustrative and inconsistent with itself, since the ADR's Testing seams
+section names only two of the four. **No ADR was superseded** — this settled which of ADR-005's
+two phrasings binds. See `CLAUDE.md` for the full record.
 
 ### Resolved earlier
+
+**Task 9 was blocked on the client-IP question and was unblocked on 2026-07-28**, before slice 2
+started. The answer is Vercel: it overwrites `x-forwarded-for` at the edge to prevent spoofing,
+so the value the route already reads is a platform guarantee rather than a client claim. See
+[ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md). No attempts were consumed
+while it was blocked, and slice 1's runtime behaviour did not change — task 8b only moves the
+header read behind one accessor so the assumption has a single place to be reviewed.
 
 Task 5 was blocked on a reachable Redis and was unblocked before slice 1 shipped. `REDIS_URL`
 points at a hosted Upstash instance over `rediss://`; `PING`, `RPUSH`/`LLEN` and `LMOVE` all
@@ -141,12 +199,89 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 |---|---|---|---|
 | 2026-07-28 | `visitor-hash.test.ts` — "the output never contains the IP address as a substring" | Removed a loop asserting each octet of `203.0.113.42` is absent from the digest. Kept the dotted-quad assertion. | The assertion could not hold against any correct implementation. A SHA-256 hex digest draws from `0-9a-f`, so the single-character octet `"0"` appears with probability ~98% — verified empirically against the real digest. It tested the character set of hex, not the privacy property. The dotted-quad form is what the spec actually promises. **Process note: this edit was made by the test agent during the VERIFY step and was initially reported as "byte-for-byte unchanged". It is recorded here retroactively by the coordinator. A revision must land as its own commit with justification — see `198a7ca`.** |
 | 2026-07-28 | `event.test.ts` — "rejects a siteId containing a literal NUL" (T-25) | Changed `siteId: "site_abc\0123"` to `siteId: "site_abc\x00123"`. | `\0` immediately followed by a digit is a legacy octal escape, not NUL followed by the literal characters `1`, `2`, `3` — the string actually contained a newline (`\x0A`) before `3`, not a NUL. The test passed, but for the wrong reason, and the one case the guard exists for (a NUL byte, the exact character `visitorHash` joins its inputs with) was untested. `tsc --noEmit` flags this construct as `TS1487`; `bun test` does not, so the suite was green while the typecheck was red. `\x00` produces the intended byte unambiguously. The other NUL cases in the file (`\0/evil`, trailing `\0`, `\0a`, `\0(evil)`) are not followed by a digit, so they were not affected and needed no change. |
+| 2026-07-29 | `route.test.ts` and `rate-limit.test.ts` — teardown only, no assertion changed | Removed `redis.disconnect()` from both `afterAll` blocks. | `redis` is a process-wide singleton (`server/lib/redis.ts`), shared across every test file in one `bun test` process. This was latent while `route.test.ts` was the only file touching Redis (it was always last to run). Adding `rate-limit.test.ts` exposed the race: whichever file's `afterAll` ran first closed the shared connection, and every Redis call after that in the other file failed with `Connection is closed.`. Confirmed `bun test` still exits cleanly without an explicit disconnect (no hanging socket, exit code 0, verified across three consecutive full-suite runs), so the fix is deletion, not a new shared-teardown mechanism. |
+| 2026-07-29 | `site-cache.test.ts` — "resolves the site registered in env, carrying its expected origin" | Renamed the assertion from `site?.expectedOrigin === env.EXPECTED_ORIGIN` to `site?.registeredDomain === new URL(env.EXPECTED_ORIGIN).hostname`. | The old assertion could not catch the bug it was sitting next to: the route did `new URL(site.expectedOrigin).hostname` on **every request**, and `new URL()` throws on a bare-domain `EXPECTED_ORIGIN` (no scheme). That throw was swallowed by the route's own try/catch and returned 204 — identical to success — so a misconfigured origin silently dropped 100% of traffic with nothing failing loudly. Approved by the human as task 10b. The field carries a bare host now, derived once at module load in `site-cache.ts` instead of per-request in the route; `env.ts` gains boot-time validation that `EXPECTED_ORIGIN` is a real http/https URL, so a bad value crashes the server at startup instead of failing silently forever. The other two tests (unknown site ID, empty string) were unaffected and left unchanged. |
 
 ---
 
 ## Session notes
 
 Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-29 — task 11 coded, awaiting test agent sign-off
+
+- **Coded (attempt 1/3), not yet marked `done`** — that's the test agent's call.
+  `scripts/check-ingest-imports.ts` exports the pure `findForbiddenImports(entryFilePath)`,
+  reading source text with `node:fs` and never importing/executing `route.ts`. Regex-based
+  (no AST dependency, per `tech-stack.yaml` rule 4), follows relative imports transitively
+  with a `visited` set guarding cycles, checks non-relative specifiers against the deny-list
+  without descending into `node_modules`.
+- Deny-list, not the old allowlist — matches the 2026-07-29 decision already recorded in this
+  spec's `CLAUDE.md`. Blast radius stayed inside `scripts/check-ingest-imports.ts` (new),
+  `turbo.json`, root `package.json` — the route itself was not touched.
+- `bun test scripts/check-ingest-imports.test.ts` — 3 pass, including the real-route
+  regression guard (0 violations against `apps/web/src/app/api/e/route.ts` today).
+- Turbo wiring: `turbo.json` gained `"//#check-ingest-imports"` (a **root-only** task —
+  the checker isn't per-workspace, so it needed the `//#` prefix; a bare
+  `"check-ingest-imports"` key silently ran 0 tasks against `//`, `@enumerator/shared`,
+  `@enumerator/typescript-config`, `web` since none of those `package.json`s had a matching
+  script). Root `package.json` gained a **direct** script, `"check-ingest-imports": "bun run
+  scripts/check-ingest-imports.ts"` — not a `turbo run` wrapper, since that script is what
+  turbo's root task invokes and wrapping it would recurse.
+- `apps/web`: `bun test` (44 pass) and `bun x tsc --noEmit` (clean) both unaffected — no
+  `apps/web` source was touched.
+
+### 2026-07-29 — tasks 7–10 done, task 11 blocked
+
+- **Done:** tasks 7, 8, 8b, 9, 10. Slice 2 is complete except the import check.
+- **State:** 67 test declarations (was 38 at slice 1's merge), `apps/web` 42 pass,
+  `packages/shared` 29 pass, both typecheck clean, `docs:sync` clean.
+- **Task 11 is blocked on the T-17 allowlist contradiction** — see Blocked above. Do not write
+  the check until it is settled; the literal allowlist would fail CI on the spec's own design.
+- **`env.ts` was modified, which is outside slice 2's stated blast radius.** It gained
+  `RATE_LIMIT_PER_SITE` (600) and `RATE_LIMIT_PER_IP` (120), with defaults, because neither
+  `design.md` nor ADR-008 ever states a limit figure. Defaults were chosen over required vars so
+  a fresh clone runs unchanged. **The numbers are starting guesses and want a real answer.**
+- **Rate-limit tests seed the counter rather than driving it.** Firing N+1 requests at a hosted
+  Redis is impractical for any production-sane limit, and capping the limit at a test-shaped
+  number would let the test dictate production config. Seeding to `limit` and to `limit - 1`
+  tests the same property, is fast, and survives a retune. The `limit - 1` case matters: without
+  it, a limiter that refused *everything* would pass.
+- **T-15 is tested narrower than it is written, deliberately.** It says "one IP across two site
+  IDs", but `resolveSite` knows only one site (ADR-011) and the site check runs *before* the
+  rate limit, so a second site ID never reaches the limiter. The test resets the per-site counter
+  between requests while leaving the per-IP counter alone, which proves the per-IP limit is not
+  piggybacking on the per-site one. **Revisit when the `sites` table lands at build step 5.**
+- **T-16 is proved properly, not by proxy.** `spyOn(visitorHashModule, "visitorHash")` does
+  intercept the route's call, so the test asserts the hash is genuinely never invoked for an
+  over-limit request, rather than inferring it from an empty queue.
+- **A fragility worth fixing:** `route.ts` does `new URL(site.expectedOrigin).hostname` on every
+  request. `new URL` throws on a bare domain, and that throw lands in the route's catch → 204 →
+  event dropped. A misconfigured `EXPECTED_ORIGIN` would silently discard **all** traffic. It
+  should be normalised once at the boundary (`env.ts` at boot, or `site-cache.ts`), not per
+  request in the route. Left alone because fixing it changes `site-cache.test.ts`, which is a
+  deliberate test revision and needs its own decision. Also note `expectedOrigin` holds a full
+  origin while `originMatches` wants a bare host — the field name and the consumer disagree.
+- **Test teardown revision on record** — see the Test revisions table. Two files were
+  disconnecting the shared Redis singleton.
+
+### 2026-07-28 — slice 2 started, IP question answered
+
+- **Unblocked task 9.** Hosting is **Vercel**
+  ([ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md), `tech-stack.yaml` v5).
+- **The header slice 1 already reads is the correct one.** Vercel's
+  [request headers docs](https://vercel.com/docs/headers/request-headers) say it overwrites
+  `x-forwarded-for` and does not forward external IPs, expressly to prevent spoofing. No runtime
+  change to slice 1 — the fix was writing the trust assumption down, not changing the value.
+- **`x-vercel-forwarded-for` is a trap.** The name reads like the hardened version; it is the one
+  Vercel does *not* overwrite when a proxy sits on top. It was proposed and rejected after
+  reading the docs. Do not "improve" `client-ip.ts` onto it.
+- **Vercel Enterprise's "trusted proxy" add-on would silently undo this.** Not on the plan;
+  enabling it supersedes ADR-015.
+- **New task 8b** — `client-ip.ts`, the single reader of the header. Slice 2 is now 6 files.
+- **Where the worker runs is still open** and is now the only `hosting` entry left in
+  `tech-stack.yaml` → `undecided`. Vercel's request model does not fit a persistent drain loop.
+  Task 13 still has to raise it.
 
 ### 2026-07-28 — slice 1 complete
 
