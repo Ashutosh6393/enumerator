@@ -48,7 +48,7 @@ In dependency order. Each task must be independently testable and map to test ID
 | 8b | `apps/web/src/server/lib/client-ip.ts`: the one reader of the trusted IP header (ADR-015) | — | — | 2 | `done` | 1/3 | `5a4179d` |
 | 9 | `apps/web/src/server/lib/rate-limit.ts`: Redis counters, per site ID and per IP | 3, 8b | T-14, T-15 (module half) | 2 | `done` | 1/3 | `38b2a86` |
 | 10 | Wire checks 3–5 into the route in ADR-008's order — **one check per cycle, not all three at once** | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `done` | 1/3 per cycle | next commit |
-| 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2 | `pending` | 0/3 | — |
+| 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2 | `blocked` | 0/3 | — |
 | 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `pending` | 0/3 | — |
 | 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `pending` | 0/3 | — |
 | 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19, T-23 | 3 | `pending` | 0/3 | — |
@@ -117,7 +117,38 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 
 ## Blocked
 
-**Nothing is blocked.** Slice 2 may run start to finish.
+**Task 11 is blocked on a spec contradiction, not on code.** Tasks 7–10 are done and green.
+
+`T-17` in `design.md` and the import allowlist in this spec's `CLAUDE.md` both say the ingest
+route may import **only** the Redis client, the visitor hash, the site cache, and the shared
+schema. The route now imports eight modules:
+
+| Import | On the allowlist? |
+|---|---|
+| `@enumerator/shared` | yes |
+| `server/lib/redis` | yes |
+| `server/lib/site-cache` | yes |
+| `server/lib/visitor-hash` | yes |
+| `server/lib/origin` | **no** |
+| `server/lib/rate-limit` | **no** |
+| `server/lib/client-ip` | **no** |
+| `server/lib/env` | **no** |
+
+All four unlisted ones are slice 2 modules that `design.md` planned by name, and `env` was
+already imported for `getDailySalt` in slice 1. **The allowlist was written before slice 2's
+modules were enumerated — it was never updated.** Writing the check against its literal wording
+would fail CI on exactly the code the spec asked for.
+
+The question is what ADR-005 actually protects. It is not "four imports"; it is that the route
+never reaches Prisma, Better Auth, or `src/server/{controllers,services,repository}` — the
+things that make the route expensive to extract later. **That reads as a deny-list, and the
+allowlist is a stale approximation of it.** Needs a human decision before task 11 is written.
+
+**Second, smaller problem: slice 2 is at 6 non-test files.** Task 11 adds
+`scripts/check-ingest-imports.ts` and `turbo.json`, taking it to **8 — over the 5–7 limit** in
+`.claude/rules/git.md`. `design.md` estimated slice 2 at 5 files; `client-ip.ts` (ADR-015) and
+`env.ts` were not in that estimate. Either task 11 ships as its own slice, or the limit is
+knowingly exceeded. Also a human call.
 
 ### Resolved earlier
 
@@ -151,6 +182,40 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 ## Session notes
 
 Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-29 — tasks 7–10 done, task 11 blocked
+
+- **Done:** tasks 7, 8, 8b, 9, 10. Slice 2 is complete except the import check.
+- **State:** 67 test declarations (was 38 at slice 1's merge), `apps/web` 42 pass,
+  `packages/shared` 29 pass, both typecheck clean, `docs:sync` clean.
+- **Task 11 is blocked on the T-17 allowlist contradiction** — see Blocked above. Do not write
+  the check until it is settled; the literal allowlist would fail CI on the spec's own design.
+- **`env.ts` was modified, which is outside slice 2's stated blast radius.** It gained
+  `RATE_LIMIT_PER_SITE` (600) and `RATE_LIMIT_PER_IP` (120), with defaults, because neither
+  `design.md` nor ADR-008 ever states a limit figure. Defaults were chosen over required vars so
+  a fresh clone runs unchanged. **The numbers are starting guesses and want a real answer.**
+- **Rate-limit tests seed the counter rather than driving it.** Firing N+1 requests at a hosted
+  Redis is impractical for any production-sane limit, and capping the limit at a test-shaped
+  number would let the test dictate production config. Seeding to `limit` and to `limit - 1`
+  tests the same property, is fast, and survives a retune. The `limit - 1` case matters: without
+  it, a limiter that refused *everything* would pass.
+- **T-15 is tested narrower than it is written, deliberately.** It says "one IP across two site
+  IDs", but `resolveSite` knows only one site (ADR-011) and the site check runs *before* the
+  rate limit, so a second site ID never reaches the limiter. The test resets the per-site counter
+  between requests while leaving the per-IP counter alone, which proves the per-IP limit is not
+  piggybacking on the per-site one. **Revisit when the `sites` table lands at build step 5.**
+- **T-16 is proved properly, not by proxy.** `spyOn(visitorHashModule, "visitorHash")` does
+  intercept the route's call, so the test asserts the hash is genuinely never invoked for an
+  over-limit request, rather than inferring it from an empty queue.
+- **A fragility worth fixing:** `route.ts` does `new URL(site.expectedOrigin).hostname` on every
+  request. `new URL` throws on a bare domain, and that throw lands in the route's catch → 204 →
+  event dropped. A misconfigured `EXPECTED_ORIGIN` would silently discard **all** traffic. It
+  should be normalised once at the boundary (`env.ts` at boot, or `site-cache.ts`), not per
+  request in the route. Left alone because fixing it changes `site-cache.test.ts`, which is a
+  deliberate test revision and needs its own decision. Also note `expectedOrigin` holds a full
+  origin while `originMatches` wants a bare host — the field name and the consumer disagree.
+- **Test teardown revision on record** — see the Test revisions table. Two files were
+  disconnecting the shared Redis singleton.
 
 ### 2026-07-28 — slice 2 started, IP question answered
 
