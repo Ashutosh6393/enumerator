@@ -8,7 +8,7 @@ Update it after every task. Never batch updates.
 - **Status:** in-progress
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** slices 1, 2 and 2b are **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8)). Slice 3 is in progress on `feat/worker-drain`; tasks 12 and 13 are done, **task 14 is next**. **Nothing is blocked** — the Postgres question was answered on 2026-07-29 (Neon, with a separate branch for tests).
+- **Current task:** slices 1, 2 and 2b are **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8)). Slice 3 is in progress on `feat/worker-drain`; tasks 12, 13 and 14 are done, **task 15 is next and is the last task in the slice**. **Nothing is blocked** — the Postgres question was answered on 2026-07-29 (Neon, with a separate branch for tests), and `TEST_DATABASE_URL` now reaches `apps/worker`. **Read the flaky-suite note in the session log before trusting a red `turbo run test`.**
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -52,7 +52,7 @@ In dependency order. Each task must be independently testable and map to test ID
 | 11b | Resolve `tsconfig` path aliases in the checker; cover the directory branch of the deny-list | 11 | T-17 | 2b | `done` | 1/3 | `a145814` |
 | 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `done` | 1/3 | this commit |
 | 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `done` | 1/3 | this commit |
-| 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19, T-23 | 3 | `pending` | 0/3 | — |
+| 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19 (repository half), T-23 | 3 | `done` | 1/3 | this commit |
 | 15 | `apps/worker/src/drain.ts`: LMOVE ≤100 to processing, insert, LREM. Re-validate the payload on process | 14 | T-18, T-19, T-21 | 3 | `pending` | 0/3 | — |
 | 16 | Recover orphaned processing entries on worker start | 15 | T-20 | 4 | `pending` | 0/3 | — |
 | 17 | Retry with growing delay when Postgres is unreachable; leave entries recoverable | 15 | T-22 | 4 | `pending` | 0/3 | — |
@@ -126,7 +126,7 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 ## Blocked
 
 **Nothing is blocked.** Slices 1, 2 and 2b are merged. **This branch is slice 3** — tasks
-12–15, on `feat/worker-drain`. Tasks 12 and 13 are done; task 14 is next.
+12–15, on `feat/worker-drain`. Tasks 12, 13 and 14 are done; task 15 is next.
 
 **Slice 3 needed a real Postgres and there was none** — no `DATABASE_URL`, no `psql`, no
 Docker on the machine. Raised before any code was written rather than worked around, because
@@ -135,6 +135,13 @@ a green suite proving nothing. Answered on 2026-07-29: **Neon, with a separate b
 tests** (`TEST_DATABASE_URL`), so the drain tests can truncate `raw_events` without touching
 dev data. `packages/db/.env` is git-ignored and was written by the human, never read by an
 agent.
+
+**Task 14's `TEST_DATABASE_URL` gap was closed by the human on 2026-07-29 and task 14 is
+done.** The env key now reaches `apps/worker`, `src/raw-events.repository.test.ts` boots, and
+both cases pass. Kept on record because the shape recurs: every new workspace with database
+tests needs its own `TEST_DATABASE_URL`, and an agent must not copy the value across from
+another package's `.env` — that is reading and echoing a secret. Add the key **name** to the
+new workspace's `.env.example` and ask.
 
 ### Open for the gate
 
@@ -209,6 +216,46 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 ## Session notes
 
 Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-29 — task 14 done
+
+- **Done: task 14** (attempt 1/3). `TEST_DATABASE_URL` was added to `apps/worker/.env` by the
+  human, which was the only thing the task was waiting on. No source change was needed —
+  `insertRawEvents` was already written when the previous session halted.
+- **The tests passed on arrival, so they were proved by mutation rather than accepted.** A test
+  that has never been seen to fail is not evidence, and this task never had a genuine red step:
+  code and test were written together in the halted session and the test could not run at all
+  until the env key arrived. Two mutations, each reverted immediately:
+  - Deleting `ON CONFLICT (event_id, received_at) DO NOTHING` → the replay test fails with
+    `23505 duplicate key value violates unique constraint "raw_events_pkey"`. This is the
+    stronger of the two: it proves the composite key is really enforced *and* that the
+    conflict-ignore is what makes a replayed batch safe.
+  - Truncating the insert to `events.slice(0, 1)` → the batch test fails `Expected length: 100
+    / Received length: 1`. Without this, a repository that inserted one row would have passed.
+- **T-18 and T-19 are only half-covered here, deliberately.** `design.md` words both through
+  the queue ("100 entries on the queue → run drain"). Task 14 has no drain, so it inserts the
+  batch directly and asserts the row count. **Task 15 must complete both through the real queue
+  seam** — do not read these two IDs as finished. T-23 stays where it is, in
+  `packages/db/src/raw-event.test.ts`; it is not repeated in the worker.
+- **`turbo run test` is now intermittently red, and it is not a code failure.** Three
+  workspaces (`@enumerator/db`, `@enumerator/worker`, `web`) run in parallel against the same
+  hosted Neon branch and the same hosted Upstash instance, and bun's default 5s per-test
+  timeout is tight for a cold connection crossing the internet. Observed across three full
+  runs: one clean 4/4, one where `@enumerator/db`'s T-23 timed out at 5021ms, one where T-23
+  timed out *and* a `web` rate-limit test failed on `[redis] connect ETIMEDOUT`. Each suite
+  passes alone, every time — `packages/db` in 3.7s, `apps/worker` three times consecutively.
+  **Not fixed here: it is outside task 14's blast radius and the plausible fixes are a repo-wide
+  turbo concurrency setting or per-test timeouts in test files, neither of which is this task's
+  to make.** Raised for the gate. Until it is settled, a red `turbo run test` needs the failing
+  workspace re-run alone before it is believed — which is exactly the habit a flaky suite
+  destroys, so this should not be left long.
+- **`turbo.json`'s uncommitted comment deletion was reverted, not carried.** The comment
+  explaining why the `test` task is never cached is back. It predated this session, was nobody's
+  intended change, and would otherwise have ridden into this commit unexplained — and it
+  documents the reason the suite above cannot simply be cached green.
+- State: 80 test declarations (unchanged — task 14's two tests were already written and counted
+  at the baseline). `bun x turbo run typecheck` 4/4 clean. `turbo run test` green on a clean run,
+  see the flake note above.
 
 ### 2026-07-29 — task 13 done
 
