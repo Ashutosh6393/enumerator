@@ -8,7 +8,7 @@ Update it after every task. Never batch updates.
 - **Status:** in-progress
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** slices 1, 2 and 2b are **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8)). Slice 3 is in progress on `feat/worker-drain`; tasks 12, 13 and 14 are done, **task 15 is next and is the last task in the slice**. **Nothing is blocked** — the Postgres question was answered on 2026-07-29 (Neon, with a separate branch for tests), and `TEST_DATABASE_URL` now reaches `apps/worker`. **Read the flaky-suite note in the session log before trusting a red `turbo run test`.**
+- **Current task:** slices 1, 2 and 2b are **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8)). **Slice 3 is complete — tasks 12, 13, 14 and 15 are all done, and it is at the human gate.** Slice 4 (tasks 16–18) is next, but **task 17 must not start until where the worker runs in production is settled** — see the note under the task table. **Nothing is blocked.** **Read the flaky-suite note in the session log before trusting a red `turbo run test`.**
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -52,8 +52,8 @@ In dependency order. Each task must be independently testable and map to test ID
 | 11b | Resolve `tsconfig` path aliases in the checker; cover the directory branch of the deny-list | 11 | T-17 | 2b | `done` | 1/3 | `a145814` |
 | 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `done` | 1/3 | this commit |
 | 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `done` | 1/3 | this commit |
-| 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19 (repository half), T-23 | 3 | `done` | 1/3 | this commit |
-| 15 | `apps/worker/src/drain.ts`: LMOVE ≤100 to processing, insert, LREM. Re-validate the payload on process | 14 | T-18, T-19, T-21 | 3 | `pending` | 0/3 | — |
+| 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19 (repository half), T-23 | 3 | `done` | 1/3 | `80a336f` |
+| 15 | `apps/worker/src/drain.ts`: LMOVE ≤100 to processing, insert, LREM. Re-validate the payload on process | 14 | T-18, T-19, T-21 | 3 | `done` | 1/3 | this commit |
 | 16 | Recover orphaned processing entries on worker start | 15 | T-20 | 4 | `pending` | 0/3 | — |
 | 17 | Retry with growing delay when Postgres is unreachable; leave entries recoverable | 15 | T-22 | 4 | `pending` | 0/3 | — |
 | 18 | `apps/worker/src/health.ts`: expose and log queue depth | 15 | T-24 | 4 | `pending` | 0/3 | — |
@@ -126,7 +126,7 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 ## Blocked
 
 **Nothing is blocked.** Slices 1, 2 and 2b are merged. **This branch is slice 3** — tasks
-12–15, on `feat/worker-drain`. Tasks 12, 13 and 14 are done; task 15 is next.
+12–15, on `feat/worker-drain`. All four are done and the slice is at the human gate.
 
 **Slice 3 needed a real Postgres and there was none** — no `DATABASE_URL`, no `psql`, no
 Docker on the machine. Raised before any code was written rather than worked around, because
@@ -210,12 +210,78 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 | 2026-07-28 | `event.test.ts` — "rejects a siteId containing a literal NUL" (T-25) | Changed `siteId: "site_abc\0123"` to `siteId: "site_abc\x00123"`. | `\0` immediately followed by a digit is a legacy octal escape, not NUL followed by the literal characters `1`, `2`, `3` — the string actually contained a newline (`\x0A`) before `3`, not a NUL. The test passed, but for the wrong reason, and the one case the guard exists for (a NUL byte, the exact character `visitorHash` joins its inputs with) was untested. `tsc --noEmit` flags this construct as `TS1487`; `bun test` does not, so the suite was green while the typecheck was red. `\x00` produces the intended byte unambiguously. The other NUL cases in the file (`\0/evil`, trailing `\0`, `\0a`, `\0(evil)`) are not followed by a digit, so they were not affected and needed no change. |
 | 2026-07-29 | `route.test.ts` and `rate-limit.test.ts` — teardown only, no assertion changed | Removed `redis.disconnect()` from both `afterAll` blocks. | `redis` is a process-wide singleton (`server/lib/redis.ts`), shared across every test file in one `bun test` process. This was latent while `route.test.ts` was the only file touching Redis (it was always last to run). Adding `rate-limit.test.ts` exposed the race: whichever file's `afterAll` ran first closed the shared connection, and every Redis call after that in the other file failed with `Connection is closed.`. Confirmed `bun test` still exits cleanly without an explicit disconnect (no hanging socket, exit code 0, verified across three consecutive full-suite runs), so the fix is deletion, not a new shared-teardown mechanism. |
 | 2026-07-29 | `site-cache.test.ts` — "resolves the site registered in env, carrying its expected origin" | Renamed the assertion from `site?.expectedOrigin === env.EXPECTED_ORIGIN` to `site?.registeredDomain === new URL(env.EXPECTED_ORIGIN).hostname`. | The old assertion could not catch the bug it was sitting next to: the route did `new URL(site.expectedOrigin).hostname` on **every request**, and `new URL()` throws on a bare-domain `EXPECTED_ORIGIN` (no scheme). That throw was swallowed by the route's own try/catch and returned 204 — identical to success — so a misconfigured origin silently dropped 100% of traffic with nothing failing loudly. Approved by the human as task 10b. The field carries a bare host now, derived once at module load in `site-cache.ts` instead of per-request in the route; `env.ts` gains boot-time validation that `EXPECTED_ORIGIN` is a real http/https URL, so a bad value crashes the server at startup instead of failing silently forever. The other two tests (unknown site ID, empty string) were unaffected and left unchanged. |
+| 2026-07-29 | `drain.test.ts` (task 15, T-18) — fixture and scoping, no property-level assertion changed | The `eventId` fixture was `${eventIdPrefix}${index}` (a `t-18-<runId>-` prefix, mirroring `raw-events.repository.test.ts`); changed every event's `eventId` to a real `crypto.randomUUID()`, and moved run-scoping from an `eventId` prefix to a unique `siteId` per run. Cleanup and the final row-count query were changed to match (`where: { siteId }` instead of `where: { eventId: { startsWith: ... } }`). | The coder's implementation calls `BufferedEventSchema.parse()` on the fixture (correctly — see below), and `IngestEventSchema.eventId` is `z.string().uuid()`. A prefixed string like `t-18-<runId>-0` is not a valid UUID, so the fixture failed schema validation before `drain()` was ever reached — the test never got past module load. `raw-events.repository.test.ts` gets away with the same prefix trick only because `insertRawEvents` never validates; it inserts a plain text column. `siteId` carries no format constraint beyond "no control characters" (`errors-and-validation.md`), so it is the field with room for a run-scoping prefix. The `BufferedEventSchema.parse()` guard on the fixture itself was kept, not removed — it is what caught this, and it is what pins the fixture to the shape the route actually writes. Also bumped the test's own timeout from 5s (bun default) to 60s: `drain()` does one Redis round trip per entry (LMOVE, then LREM — see `drain.ts`'s insert-before-LREM note) rather than a single batched call, which is ~200 round trips over the hosted Upstash instance for a batch of 100. `design.md`'s own "integration tests cross the internet" note already flags this as a reason to raise a *test's* timeout rather than loosen the production `commandTimeout`. |
 
 ---
 
 ## Session notes
 
 Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-29 — task 15 done, slice 3 complete
+
+- **Done: task 15** (attempt 1/3). `drain(redis, prisma, queueKey)` in `apps/worker/src/drain.ts`:
+  LMOVE up to 100 entries onto a companion processing list, re-validate each with
+  `BufferedEventSchema`, insert via task 14's `insertRawEvents`, then LREM only what was
+  inserted. Insert-before-LREM is the ordering that makes the pipe at-least-once; reversing it
+  would drop any entry that died between the two.
+- **The queue key moved to `packages/shared` first, as its own commit** (`4edc35b`). It names a
+  list that two processes agree on without importing each other, so a copy in each app could
+  drift silently — and the worker's own tests would keep passing against the worker's own
+  constant while production ingest wrote to a list nothing drained. **This widens slice 3's
+  stated blast radius**, which says "no changes under `apps/web`". Raised at the point it was
+  reached and answered by the human rather than assumed. `apps/web` re-exports from the same
+  path, so no importer there changed and the import tripwire is still clean.
+- **The processing list key is derived per call (`${queueKey}:processing`), not a shared
+  constant.** The tests pass a disposable per-run queue key, and the processing list has to stay
+  scoped alongside it or concurrent runs would consume each other's entries.
+- **Every test in this task passed on arrival, so every one was proved by a reverted mutation.**
+  The red step was structurally unavailable: cycle 1's only red was `Cannot find module
+  './drain'`, which is the *broken* red task 12's note already warned about, and by cycle 2 the
+  implementation was complete. Mutations, each reverted immediately:
+
+  | Mutation to `drain.ts` | Test that caught it | Failure |
+  |---|---|---|
+  | `insertRawEvents(prisma, rows.slice(0, 3))` | T-18 | 3 rows, expected 100 |
+  | `receivedAt: new Date()` instead of `new Date(event.receivedAt)` | T-19 | **200 rows, expected 100** |
+  | `for (;;)` instead of `for (i < MAX_BATCH_SIZE)` | T-21 | 250 consumed, expected ≤100 |
+  | `JSON.parse(raw)` instead of `safeJsonParse(raw)` | malformed-entry | `SyntaxError` thrown out of `drain` |
+
+  **The T-19 mutation is the one that matters.** Re-stamping `receivedAt` in the worker produced
+  200 rows from 100 events — the exact silent double-counting `design.md` calls the
+  highest-consequence detail in the spec. That test earns its place.
+- **A real bug was found by review and fixed: `JSON.parse` was unguarded.** The code carried a
+  comment claiming a malformed entry could never wedge the cycle, but only Zod failures were
+  caught. A syntactically invalid entry threw out of `drain` *before* the LREM, so it stayed on
+  the processing list and would be re-read and re-thrown on every later cycle — forever. Wrapped
+  in `safeJsonParse`, which returns `undefined` so both failure modes fail on one path. A comment
+  claiming a safety property the code does not have is worse than no comment.
+- **The malformed-entry test has no test ID in `design.md`, deliberately and on record.** It was
+  added because task 15's own description requires re-validating the payload on process, and that
+  requirement had no test. `design.md` says a behaviour with no listed ID does not get built — but
+  the behaviour was already mandated by the task, so the gap is in the test table, not the code.
+  **Worth adding an ID for at the gate.**
+- **The coder agent stopped instead of editing a test, correctly.** It found that
+  `BufferedEventSchema` requires `eventId` to be a UUID while the fixture used a `t-18-<runId>-`
+  prefix for `startsWith` cleanup — the two cannot both hold. It reported rather than
+  papering over it, and the test agent re-scoped the run onto `siteId` (no format constraint).
+  Recorded in the Test revisions table. `raw-events.repository.test.ts` gets away with the prefix
+  only because `insertRawEvents` never validates.
+- **Two things for the gate, neither fixed here:**
+  1. **`drain` does one Redis round trip per entry** — 100 LMOVEs then 100 LREMs, so ~200
+     round trips to hosted Upstash per cycle of 100. That is why the worker suite takes ~69s.
+     It also makes the suite load-sensitive: one run came back 5 pass / 1 fail at **504s**
+     where the same code ran 6 pass / 0 fail at **69s** minutes later. **The fix is small and
+     semantics-preserving — `redis.pipeline()` sends the same 100 commands in one round trip,
+     with the same per-command atomicity that made LMOVE the right choice.** Not done here
+     because it is optimisation `design.md` does not ask for, and this slice is already at the
+     human gate.
+  2. **The whole-repo suite is intermittently red under `turbo run test`** — see the task 14
+     note below. Slice 3 has made this worse, not better, because `apps/worker` now runs long
+     database and Redis tests in parallel with `packages/db` and `web` against the same hosted
+     instances.
+- State: **84 test declarations** (was 80). `bun x turbo run typecheck` 4/4 clean.
+  `docs:check` in sync. `check-ingest-imports` clean. Worker suite 6 pass / 0 fail.
 
 ### 2026-07-29 — task 14 done
 
