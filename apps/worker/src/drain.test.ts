@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { createPrismaClient } from "@enumerator/db";
 import { BufferedEventSchema } from "@enumerator/shared";
 import Redis from "ioredis";
-import { drain } from "./drain";
+import { drain, recoverProcessing } from "./drain";
 
 // T-18: a batch reaches Postgres. 100 entries on the queue, run drain once,
 // 100 rows land in raw_events.
@@ -244,6 +244,98 @@ test(
         const remainingProcessing = await redis.lrange(processingKey, 0, -1);
         expect(remainingProcessing).not.toContain(notJson);
         expect(remainingProcessing).not.toContain(invalidSchema);
+      } finally {
+        await redis.del(queueKey, processingKey);
+        await prisma.rawEvent.deleteMany({ where: { siteId } });
+      }
+    },
+    60_000,
+  );
+}
+
+// T-20: a mid-batch crash loses nothing, and — the property that matters —
+// nothing is double-counted either. A real crash leaves two kinds of debris
+// on the processing list: entries whose row never made it into Postgres
+// (the insert never ran), and entries whose row DID land (the crash hit
+// between insertRawEvents returning and the LREM that would have cleared
+// them). recoverProcessing must return every one of these entries to the
+// queue so a later drain() picks them up, and drain's own conflict-ignore
+// insert must then produce exactly one row per event — not a second row for
+// the subset that was already inserted before the "crash".
+//
+// This is simulated directly against Redis/Postgres rather than by killing
+// a real process, per the coder brief: RPUSH straight onto `${queueKey}:processing`
+// (as if an earlier drain() cycle had already LMOVE'd these entries there),
+// and pre-insert a subset of the same events into raw_events (as if that
+// cycle's insertRawEvents had already succeeded before the crash). A
+// recovery that duplicates every recovered event would still pass a test
+// that only ever left never-inserted entries behind — this fixture is
+// deliberately built to catch that.
+{
+  const runId = crypto.randomUUID();
+  const queueKey = `enumerator:ingest:queue:test-t20-${runId}`;
+  const processingKey = `${queueKey}:processing`;
+  const siteId = `t-20-${runId}`;
+  const receivedAt = new Date("2026-07-29T09:00:00.000Z").toISOString();
+
+  const events = Array.from({ length: 10 }, () =>
+    BufferedEventSchema.parse({
+      siteId,
+      eventId: crypto.randomUUID(),
+      path: "/",
+      receivedAt,
+      visitorHash: "a".repeat(64),
+      country: null,
+      userAgent: null,
+    }),
+  );
+
+  // The first 4 of the 10 crashed entries already reached Postgres before
+  // the simulated crash; the remaining 6 never did. Both groups are still
+  // sitting on the processing list, exactly as a real mid-batch crash would
+  // leave them (insert-before-LREM — see drain.ts).
+  const alreadyInsertedEvents = events.slice(0, 4);
+
+  test(
+    "recovering a crashed processing list and re-draining lands every event exactly once",
+    async () => {
+      try {
+        // Arrange the crash state: nothing on the queue, everything on the
+        // processing list, and a subset already persisted.
+        await redis.rpush(processingKey, ...events.map((event) => JSON.stringify(event)));
+
+        await prisma.rawEvent.createMany({
+          data: alreadyInsertedEvents.map((event) => ({
+            eventId: event.eventId,
+            receivedAt: new Date(event.receivedAt),
+            siteId: event.siteId,
+            visitorHash: event.visitorHash,
+            path: event.path,
+            referrer: event.referrer ?? null,
+            userAgent: event.userAgent,
+            country: event.country,
+            sessionId: null,
+          })),
+        });
+
+        // Act: the worker "restarts" — recovery moves the crash debris back
+        // onto the queue, then a normal drain cycle processes it.
+        const recoveredCount = await recoverProcessing(redis, queueKey);
+        expect(recoveredCount).toBe(10);
+
+        await drain(redis, prisma, queueKey);
+
+        // Assert: exactly one row per event — the already-inserted 4 were
+        // not duplicated, and the never-inserted 6 landed.
+        const rows = await prisma.rawEvent.findMany({ where: { siteId } });
+        expect(rows).toHaveLength(10);
+
+        const keys = new Set(rows.map((row) => `${row.eventId}:${row.receivedAt.toISOString()}`));
+        expect(keys.size).toBe(10);
+
+        // Both lists are fully drained — nothing left orphaned.
+        expect(await redis.llen(queueKey)).toBe(0);
+        expect(await redis.llen(processingKey)).toBe(0);
       } finally {
         await redis.del(queueKey, processingKey);
         await prisma.rawEvent.deleteMany({ where: { siteId } });

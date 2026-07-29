@@ -1,24 +1,33 @@
-// Imported for its side effect: ./env parses and validates the environment at
-// import time, so a missing or malformed value kills the process here rather
-// than partway through a drain cycle. Nothing is read from it yet — task 15 is
-// the first consumer. Do not "clean up" this import; deleting it silently
-// removes the boot-time check.
-import "./env";
+import { createPrismaClient } from "@enumerator/db";
+import { INGEST_QUEUE_KEY } from "@enumerator/shared/queue";
+import Redis from "ioredis";
+import { drain, recoverProcessing } from "./drain";
+// env parses and validates the environment at import time, so a missing or
+// malformed value kills the process here rather than partway through a drain
+// cycle.
+import { env } from "./env";
 
 /**
  * Worker entry point.
  *
- * This is a long-lived process, not a run-once invocation — where it runs in
- * production is still undecided (`tech-stack.yaml` -> undecided), but the
- * persistent-loop shape was chosen ahead of that decision (see task 13 in
- * specs/004-buffered-ingest/implementation.md) because task 15's drain() is
- * identical either way; only the caller differs.
+ * Runs as a persistent Fly Machine (ADR-016, `tech-stack.yaml` v6). Both
+ * SIGINT and SIGTERM are handled because they are two separate paths, not an
+ * escalation chain: a machine stop sends `kill_signal` (SIGTERM by default)
+ * and then SIGKILL after `kill_timeout`, while `fly machine stop` sends
+ * SIGINT. Whichever arrives, the handler below has to catch it.
  *
- * There is nothing to drain yet — task 15 adds the loop body that calls
- * drain() each cycle. For now the process starts, stays alive, and exits
- * cleanly on SIGINT/SIGTERM.
+ * Both only work if this process is PID 1 or is `exec`d into. Behind a shell
+ * the signal reaches the shell and the shutdown below is silently dead.
  */
 console.log("worker started");
+
+// No latency requirement on analytics ingest (design.md -> Environment), so a
+// fixed poll interval needs no configurability. Kept as one constant rather
+// than a magic number in the loop below.
+const POLL_INTERVAL_MS = 1000;
+
+const redis = new Redis(env.REDIS_URL);
+const prisma = createPrismaClient(env.DATABASE_URL);
 
 let shuttingDown = false;
 let resolveShutdown: () => void;
@@ -36,7 +45,23 @@ function shutdown(signal: NodeJS.Signals): void {
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
-// Nothing keeps the event loop alive on its own yet — task 15's drain loop
-// will. Until then, this promise is what makes the process long-lived rather
-// than exiting the instant this module finishes evaluating.
-await untilShutdown;
+// Recover once, before the first drain cycle: a prior crash can leave
+// entries stranded on the processing list (see drain.ts), and nothing else
+// puts them back on the queue.
+const recoveredCount = await recoverProcessing(redis, INGEST_QUEUE_KEY);
+console.log(`worker recovered ${recoveredCount} entries from a prior processing list`);
+
+// Plain loop, no retry/backoff — that is task 17's own failing test, not
+// this one. drain() is always awaited in full: racing it against shutdown
+// would abandon an in-flight cycle mid-insert, defeating the point of
+// handling the signal at all. The race moves to the *idle sleep* instead, so
+// a worker sitting on an empty queue still shuts down promptly rather than
+// blocking for up to POLL_INTERVAL_MS.
+while (!shuttingDown) {
+  await drain(redis, prisma, INGEST_QUEUE_KEY);
+  if (shuttingDown) break;
+  await Promise.race([Bun.sleep(POLL_INTERVAL_MS), untilShutdown]);
+}
+
+await prisma.$disconnect();
+redis.disconnect();

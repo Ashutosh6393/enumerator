@@ -54,9 +54,25 @@ In dependency order. Each task must be independently testable and map to test ID
 | 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `done` | 1/3 | this commit |
 | 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19 (repository half), T-23 | 3 | `done` | 1/3 | `80a336f` |
 | 15 | `apps/worker/src/drain.ts`: LMOVE ≤100 to processing, insert, LREM. Re-validate the payload on process | 14 | T-18, T-19, T-21 | 3 | `done` | 1/3 | this commit |
-| 16 | Recover orphaned processing entries on worker start | 15 | T-20 | 4 | `pending` | 0/3 | — |
+| 16 | Recover orphaned processing entries on worker start | 15 | T-20 | 4 | `done` | 1/3 | this commit |
 | 17 | Retry with **growing in-process** delay when Postgres is unreachable; leave entries recoverable (ADR-016) | 15 | T-22 | 4 | `pending` | 0/3 | — |
 | 18 | `apps/worker/src/health.ts`: expose and log queue depth | 15 | T-24 | 4 | `pending` | 0/3 | — |
+
+**Task 16 widened slice 4's stated blast radius.** Slice 4 names only `drain.ts` and
+`health.ts`, but task 15 built `drain()` without ever wiring it into `index.ts` — the worker
+booted, registered signal handlers, and waited, but never drained. Task 16 also wires
+`recoverProcessing()` and `drain()` into `index.ts`'s boot sequence (Redis + Prisma clients
+built from `./env`, `recoverProcessing()` once at boot, then a drain loop with a 1s idle poll).
+This was raised with and approved by the human before work started; not re-litigated here.
+
+**Two defects in that loop were caught in review, not by a test, and `index.ts` has no test IDs
+against it — so reading it is the only gate it gets.** The first version spun: it called `drain()`
+with no pacing, so an idle worker issued `LLEN` as fast as the event loop turned, against a
+**hosted Upstash instance billed per command**. The second raced `drain()` itself against the
+shutdown promise, which abandoned an in-flight cycle mid-insert and made the graceful path
+pointless — the reason to handle the signal at all is to finish the cycle in hand. The race
+belongs on the *idle sleep*, not on `drain()`. Both are the kind of thing only a reader catches
+here; do not "simplify" the race back onto `drain()`.
 
 **Task 5 is done.** It cost one attempt per cycle and never came near the budget. What it did
 cost was the red step: see the slice 1 session note.
