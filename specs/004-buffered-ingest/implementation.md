@@ -218,6 +218,47 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 
 Newest first. Keep entries short — this is a handoff, not a diary.
 
+### 2026-07-30 — the two gate findings fixed
+
+Both were raised at the slice 3 gate as deliberate non-fixes. The human asked for both.
+
+- **`drain` is pipelined. ~200 Redis round trips per cycle became 3.** `LLEN` to size the
+  batch, one pipelined batch of `LMOVE`, one pipelined batch of `LREM`. **Worker suite: 69s →
+  7s.** All four drain tests pass unchanged, which is the point — this is a performance change
+  with no behaviour change.
+  - **Semantics are preserved because a pipeline batches delivery without merging commands.**
+    Each `LMOVE` still executes atomically server-side, which is the only reason `LMOVE` was
+    chosen over `LPOP` + `RPUSH` — the latter is one command shorter and loses any entry that
+    dies between the two.
+  - **A failed command in a pipeline does not reject `exec()`**; ioredis returns one
+    `[error, result]` pair per command. `throwFirstError` rethrows the first, because the
+    sequential loop it replaced threw at the first failure, and whatever was already moved
+    stays on the processing list — the same recoverable state as before.
+  - **The batch is sized from `LLEN` rather than sent blind at `MAX_BATCH_SIZE`.** Sending 100
+    LMOVEs regardless would make every idle cycle cost 100 no-op commands, and a persistent
+    loop polling an empty queue is the common case. The read is deliberately racy: a queue that
+    grew waits for the next cycle, and one that shrank returns nulls that get filtered. Neither
+    can exceed the bound.
+  - **T-21's mutation was re-run, because the bound is now enforced by different code.**
+    Replacing `Math.min(queueDepth, MAX_BATCH_SIZE)` with `queueDepth` still fails T-21 at
+    250-vs-100. A performance rewrite that moves a guard has to re-earn the guard's test.
+- **The whole-repo flake is fixed, and the original diagnosis was partly wrong.** Root `test`
+  now runs `turbo run test --concurrency=1`. **But serializing is not what fixed it — the
+  pipelining was.** Measured after pipelining: **3/3 green serialized (~19s) and 3/3 green
+  parallel (~10s)**. `drain` holding ~200 round trips open against Upstash for ~60s was
+  starving its parallel neighbours; at 7s the contention window mostly closes.
+  - **Serialization was kept anyway, on purpose.** The cause is structural, not fixed: the
+    shared hosted Neon branch and Upstash instance are still single resources, and **slice 4's
+    T-22 deliberately makes Postgres unreachable** — precisely the test that will disturb a
+    parallel neighbour. ~9s of wall time is cheap against a suite nobody trusts.
+  - **The flag cannot be pinned in `turbo.json`** — concurrency is a CLI flag, not a task
+    field. `bun x turbo run test` still runs parallel and can still flake. Use
+    `bun run test` from the root. Noted in `turbo.json` beside the task.
+  - Worth remembering as a method point: the fix was verified by measuring *both*
+    configurations rather than by applying two changes and declaring victory. Had that not
+    been checked, the flake would be credited to the wrong change, and the next person to hit
+    it would tune concurrency instead of looking at round trips.
+
 ### 2026-07-29 — task 15 done, slice 3 complete
 
 - **Done: task 15** (attempt 1/3). `drain(redis, prisma, queueKey)` in `apps/worker/src/drain.ts`:
@@ -267,19 +308,10 @@ Newest first. Keep entries short — this is a handoff, not a diary.
   papering over it, and the test agent re-scoped the run onto `siteId` (no format constraint).
   Recorded in the Test revisions table. `raw-events.repository.test.ts` gets away with the prefix
   only because `insertRawEvents` never validates.
-- **Two things for the gate, neither fixed here:**
-  1. **`drain` does one Redis round trip per entry** — 100 LMOVEs then 100 LREMs, so ~200
-     round trips to hosted Upstash per cycle of 100. That is why the worker suite takes ~69s.
-     It also makes the suite load-sensitive: one run came back 5 pass / 1 fail at **504s**
-     where the same code ran 6 pass / 0 fail at **69s** minutes later. **The fix is small and
-     semantics-preserving — `redis.pipeline()` sends the same 100 commands in one round trip,
-     with the same per-command atomicity that made LMOVE the right choice.** Not done here
-     because it is optimisation `design.md` does not ask for, and this slice is already at the
-     human gate.
-  2. **The whole-repo suite is intermittently red under `turbo run test`** — see the task 14
-     note below. Slice 3 has made this worse, not better, because `apps/worker` now runs long
-     database and Redis tests in parallel with `packages/db` and `web` against the same hosted
-     instances.
+- **Two things were raised for the gate and then fixed on instruction** — see the
+  2026-07-30 note above. `drain` now costs 3 Redis round trips per cycle instead of ~200,
+  and the whole-repo suite is green three runs in a row. Both were originally left out of
+  this task deliberately, as optimisation `design.md` does not ask for.
 - State: **84 test declarations** (was 80). `bun x turbo run typecheck` 4/4 clean.
   `docs:check` in sync. `check-ingest-imports` clean. Worker suite 6 pass / 0 fail.
 

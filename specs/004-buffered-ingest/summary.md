@@ -832,8 +832,12 @@ every test revision as needing scrutiny.
 
 ## Two things need a decision at this gate
 
-Neither is fixed in this diff. Both are named plainly so they are decided on purpose, not by
-default.
+> **Both were fixed after this section was written**, on the human's instruction at the gate.
+> The findings below are kept as the record of what was measured and why, because the
+> diagnosis in item 2 turned out to be partly wrong and that is worth knowing. See
+> **Deferred work** items 1 and 2 for what actually landed: `drain` now costs 3 round trips
+> per cycle instead of ~200 and the worker suite runs in **7s**, and pipelining — not the
+> `--concurrency=1` that was added alongside it — is what removed the flake.
 
 1. **`drain` does one Redis round trip per queued entry.** 100 `LMOVE`s then up to 100
    `LREM`s — about 200 round trips per cycle of 100 — is why the worker suite takes roughly
@@ -902,13 +906,22 @@ alone before treating a failure as real — see "Two things need a decision at t
 
 ## Deferred work (this slice)
 
-1. **`redis.pipeline()` for `drain`'s per-entry round trips.** Semantics-preserving, small,
-   and explains both the suite's ~69s runtime and its load-sensitivity. Not requested by
-   `design.md`; add when the round-trip count or the flake becomes a real cost rather than a
-   noted one.
-2. **The whole-repo `turbo run test` flake.** Needs either a repo-wide concurrency setting or
-   per-test timeouts, neither of which belongs to this slice. Getting worse as more workspaces
-   gain real database/Redis tests, so it should not sit long.
+1. ~~**`redis.pipeline()` for `drain`'s per-entry round trips.**~~ **Done** — the human asked
+   for it at the gate rather than deferring it. `drain` now costs 3 round trips per cycle
+   (`LLEN`, one pipelined batch of `LMOVE`, one pipelined batch of `LREM`) instead of ~200.
+   The worker suite went from ~69s to **7s**. Semantics are unchanged: a pipeline batches
+   delivery without merging commands, so each `LMOVE` is still atomic server-side, which is
+   the property that made `LMOVE` the right primitive over `LPOP` + `RPUSH`.
+2. ~~**The whole-repo `turbo run test` flake.**~~ **Done**, and the diagnosis was wrong in an
+   instructive way. The root `test` script now passes `--concurrency=1`, but **that is not
+   what fixed it — the pipelining was.** With `drain` holding ~200 round trips open against
+   Upstash for ~60s, it overlapped everything else; at 7s the contention window mostly
+   disappears. Measured after pipelining: 3/3 green serialized (~19s) *and* 3/3 green
+   parallel (~10s). Serialization was kept anyway, deliberately, because the cause is
+   structural rather than fixed: slice 4's **T-22 deliberately makes Postgres unreachable**,
+   which is exactly the test that will disturb a parallel neighbour. It costs ~9s of wall
+   time. Note the flag cannot be pinned in `turbo.json` — concurrency is CLI-only, so
+   `bun x turbo run test` still runs parallel and can still flake.
 3. **A test ID for the malformed-entry behaviour.** `design.md`'s test table has no row for
    "a malformed queue entry is dropped without wedging the cycle," even though task 15's
    description requires it and a test now covers it. Add T-2x (or fold into an existing ID) at

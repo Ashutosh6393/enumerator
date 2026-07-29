@@ -7,7 +7,7 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "typecheck": "turbo run typecheck",
-    "test": "turbo run test",
+    "test": "turbo run test --concurrency=1",
     "check-ingest-imports": "bun run scripts/check-ingest-imports.ts",
     "docs:sync": "bash .claude/hooks/sync-docs.sh",
     "docs:check": "bash .claude/hooks/sync-docs.sh --check",
