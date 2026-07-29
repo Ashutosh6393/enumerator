@@ -8,7 +8,7 @@ Update it after every task. Never batch updates.
 - **Status:** in-progress
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** slices 1, 2 and 2b are **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8)). **Slice 3 is complete — tasks 12, 13, 14 and 15 are all done.** **Slice 4 (tasks 16–18) is next and nothing gates it any more:** where the worker runs in production was settled on 2026-07-30 as a persistent Fly Machine ([ADR-016](../../docs/adr/016-fly-machines-for-the-worker.md)), which fixes task 17's shape as growing in-process backoff. **Nothing is blocked.** **Use `bun run test` from the root, not `bun x turbo run test`** — only the root script serialises the workspaces.
+- **Current task:** slices 1, 2 and 2b are **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8)). **Slice 3 is merged too** ([#9](https://github.com/Ashutosh6393/enumerator/pull/9)) — tasks 12, 13, 14 and 15 are all done. **Slice 4 (tasks 16–18) is next and nothing gates it any more:** where the worker runs in production was settled on 2026-07-30 as a persistent Fly Machine ([ADR-016](../../docs/adr/016-fly-machines-for-the-worker.md)), which fixes task 17's shape as growing in-process backoff. **Nothing is blocked.** **Use `bun run test` from the root, not `bun x turbo run test`** — only the root script serialises the workspaces.
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -124,7 +124,8 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 | 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `merged` | [#3](https://github.com/Ashutosh6393/enumerator/pull/3) |
 | 2 | Tasks 7–10b — origin, site cache, client IP, rate limit | 7 | `merged` | [#7](https://github.com/Ashutosh6393/enumerator/pull/7) |
 | 2b | Tasks 11, 11b — import graph CI check, stacked on slice 2 | 3 | `merged` | [#8](https://github.com/Ashutosh6393/enumerator/pull/8) |
-| 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `in progress` (`feat/worker-drain`) | — |
+| 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `merged` | [#9](https://github.com/Ashutosh6393/enumerator/pull/9) |
+| 3b | ADR-016 — where the worker runs, docs only, stacked on slice 3 | 0 source | `merged` | [#10](https://github.com/Ashutosh6393/enumerator/pull/10) |
 | 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
 
 **Slice 1 ships a public unauthenticated endpoint with no rate limit.** It must not be
@@ -135,8 +136,14 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 
 ## Blocked
 
-**Nothing is blocked.** Slices 1, 2 and 2b are merged. **This branch is slice 3** — tasks
-12–15, on `feat/worker-drain`. All four are done and the slice is at the human gate.
+**Nothing is blocked.** Slices 1, 2, 2b and 3 are all merged — slice 3 as
+[#9](https://github.com/Ashutosh6393/enumerator/pull/9) on 2026-07-29, tasks 12–15.
+
+> **This table said "at the human gate" with an empty PR column for a day after #9 merged**, and
+> an agent resuming the feature read it and reported slice 3 as unmerged. `implementation.md` is
+> the source of truth for state, so a stale row here is not a cosmetic problem — the merge is the
+> one event that has no commit of its own to carry the update, which is exactly why it gets
+> missed. **Update the PR slices table when a PR merges, not when the next slice starts.**
 
 **Slice 3 needed a real Postgres and there was none** — no `DATABASE_URL`, no `psql`, no
 Docker on the machine. Raised before any code was written rather than worked around, because
@@ -237,9 +244,11 @@ Newest first. Keep entries short — this is a handoff, not a diary.
 - **This unblocks task 17 and fixes its shape.** Growing in-process backoff, count in the loop.
   The decision was made *on* that question — Vercel Cron was the real alternative and lost
   because making the schedule the retry forces the failure count into Redis or Postgres.
-- **Docs-only change, no source touched.** It rides in slice 3's PR because it is the decision
-  slice 3's task 13 deferred, and because slice 4 cannot start without it. Verified: the diff
-  adds no file under `apps/` or `packages/`.
+- **Docs-only change, no source touched.** Verified: the diff adds no file under `apps/` or
+  `packages/`. It ships as its own PR ([#10](https://github.com/Ashutosh6393/enumerator/pull/10),
+  slice 3b) rather than inside slice 3, because **slice 3 had already merged as
+  [#9](https://github.com/Ashutosh6393/enumerator/pull/9) the day before** — the PR slices table
+  still said `in progress`, see the note under Blocked.
 - **A gap was found and closed while writing the index: `docs/adr/README.md` never listed
   ADR-015.** It has been out of date since 2026-07-28. Both 015 and 016 are in the table now.
   Worth noting that the index is hand-written Tier 2 prose, not a generated block, so
