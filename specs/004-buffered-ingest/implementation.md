@@ -55,7 +55,7 @@ In dependency order. Each task must be independently testable and map to test ID
 | 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19 (repository half), T-23 | 3 | `done` | 1/3 | `80a336f` |
 | 15 | `apps/worker/src/drain.ts`: LMOVE ≤100 to processing, insert, LREM. Re-validate the payload on process | 14 | T-18, T-19, T-21 | 3 | `done` | 1/3 | this commit |
 | 16 | Recover orphaned processing entries on worker start | 15 | T-20 | 4 | `done` | 1/3 | this commit |
-| 17 | Retry with **growing in-process** delay when Postgres is unreachable; leave entries recoverable (ADR-016) | 15 | T-22 | 4 | `pending` | 0/3 | — |
+| 17 | Retry with **growing in-process** delay when Postgres is unreachable; leave entries recoverable (ADR-016) | 15 | T-22 | 4 | `done` | 1/3 | this commit |
 | 18 | `apps/worker/src/health.ts`: expose and log queue depth | 15 | T-24 | 4 | `pending` | 0/3 | — |
 
 **Task 16 widened slice 4's stated blast radius.** Slice 4 names only `drain.ts` and
@@ -73,6 +73,28 @@ shutdown promise, which abandoned an in-flight cycle mid-insert and made the gra
 pointless — the reason to handle the signal at all is to finish the cycle in hand. The race
 belongs on the *idle sleep*, not on `drain()`. Both are the kind of thing only a reader catches
 here; do not "simplify" the race back onto `drain()`.
+
+**Task 17 added a fourth file, `apps/worker/src/retry-delay.ts`.** `design.md` names only
+`drain.ts` and `health.ts` for this slice, and the coder's first instinct was to put
+`retryDelayMs` in `drain.ts`. It went in its own module instead because `code-style.md`
+colocates `thing.ts` with `thing.test.ts` and the test agent had already written
+`retry-delay.test.ts` — and because `drain.ts`'s exports are all draining concerns while a
+backoff curve is not one. Slice 4 is therefore 4 non-test files, still inside the 5–7 limit.
+
+**The retry ceiling is the load-bearing part of task 17, not the growth.** 1s doubling to a
+60s cap. Unbounded growth is the failure that looks like success: a worker waiting hours
+between attempts has silently stopped working *without exiting*, so nothing restarts it and
+the queue grows until Redis fills. The plateau test is what pins this — it was proved by
+deleting the `Math.min`, which produced a delay of `5.36e+303` ms.
+
+**A process note worth keeping: the coder stopped rather than edit a test, and that was
+right even though the fix was one line.** `retry-delay.test.ts` imported from `./drain`; the
+coder reported it and halted instead of repointing the import itself. It did mark the task
+`blocked`, which was wrong — `blocked` means the attempt budget is exhausted, not "waiting on
+another agent" — and the coordinator corrected the row. The repoint needed no Test revisions
+entry and no separate commit, because the file was still untracked: revising a test that never
+landed is finishing a RED, not rewriting a committed assertion. **Check `git status` before
+reaching for the revision process.**
 
 **Task 5 is done.** It cost one attempt per cycle and never came near the budget. What it did
 cost was the red step: see the slice 1 session note.

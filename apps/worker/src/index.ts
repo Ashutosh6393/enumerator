@@ -6,6 +6,7 @@ import { drain, recoverProcessing } from "./drain";
 // malformed value kills the process here rather than partway through a drain
 // cycle.
 import { env } from "./env";
+import { retryDelayMs } from "./retry-delay";
 
 /**
  * Worker entry point.
@@ -51,16 +52,38 @@ process.on("SIGTERM", shutdown);
 const recoveredCount = await recoverProcessing(redis, INGEST_QUEUE_KEY);
 console.log(`worker recovered ${recoveredCount} entries from a prior processing list`);
 
-// Plain loop, no retry/backoff — that is task 17's own failing test, not
-// this one. drain() is always awaited in full: racing it against shutdown
-// would abandon an in-flight cycle mid-insert, defeating the point of
-// handling the signal at all. The race moves to the *idle sleep* instead, so
-// a worker sitting on an empty queue still shuts down promptly rather than
-// blocking for up to POLL_INTERVAL_MS.
+// drain() is always awaited in full: racing it against shutdown would
+// abandon an in-flight cycle mid-insert, defeating the point of handling the
+// signal at all. The race moves to the *idle sleep* instead, so a worker
+// sitting on an empty queue still shuts down promptly rather than blocking
+// for up to POLL_INTERVAL_MS or the current retry delay.
+//
+// consecutiveFailures lives here, in memory, for the lifetime of the loop —
+// ADR-016 rejected persisting it to Redis or Postgres, since that would give
+// the worker state it does not otherwise need. A successful cycle resets it;
+// a failed one grows the wait via retryDelayMs (task 17) instead of the
+// normal poll interval. The entries a failed cycle left on the processing
+// list stay there — recoverProcessing() only runs once, at boot, so a still-
+// failing cycle never re-queues them mid-outage.
+let consecutiveFailures = 0;
 while (!shuttingDown) {
-  await drain(redis, prisma, INGEST_QUEUE_KEY);
+  let delayMs = POLL_INTERVAL_MS;
+  try {
+    await drain(redis, prisma, INGEST_QUEUE_KEY);
+    consecutiveFailures = 0;
+  } catch (error) {
+    consecutiveFailures++;
+    delayMs = retryDelayMs(consecutiveFailures);
+    // Message only, never the error object: it can carry a connection
+    // string, and a failed drain() can also carry a payload-shaped cause
+    // (security.md, slice 1's route precedent).
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(
+      `worker drain cycle failed (${consecutiveFailures} in a row): ${message} — retrying in ${delayMs}ms`,
+    );
+  }
   if (shuttingDown) break;
-  await Promise.race([Bun.sleep(POLL_INTERVAL_MS), untilShutdown]);
+  await Promise.race([Bun.sleep(delayMs), untilShutdown]);
 }
 
 await prisma.$disconnect();

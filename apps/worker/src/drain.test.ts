@@ -344,3 +344,96 @@ test(
     60_000,
   );
 }
+
+// T-22: Postgres unreachable must lose nothing, and drain() must surface the
+// failure rather than swallow it. That second property decides who owns the
+// retry: task 17's growing backoff (ADR-016) lives in index.ts's loop, and
+// the loop can only grow its failure count on a failure it can see. If
+// drain() swallowed the error here, the loop would spin at the base poll
+// interval forever and "growing delay" would have nothing to react to.
+//
+// The unreachable client is local to this test and disconnected inline —
+// never TEST_DATABASE_URL. This is deliberately the test called out in the
+// 2026-07-30 session note as "precisely the test that will disturb a
+// parallel neighbour", so it must never touch the shared `prisma`/`redis`
+// clients declared above beyond the ordinary queue operations every other
+// test in this file already performs against them.
+{
+  const runId = crypto.randomUUID();
+  const queueKey = `enumerator:ingest:queue:test-t22-${runId}`;
+  const processingKey = `${queueKey}:processing`;
+  const siteId = `t-22-${runId}`;
+  const receivedAt = new Date("2026-07-29T09:00:00.000Z").toISOString();
+
+  const events = Array.from({ length: 5 }, () =>
+    BufferedEventSchema.parse({
+      siteId,
+      eventId: crypto.randomUUID(),
+      path: "/",
+      receivedAt,
+      visitorHash: "a".repeat(64),
+      country: null,
+      userAgent: null,
+    }),
+  );
+
+  test(
+    "entries stay recoverable and nothing is dropped when Postgres is unreachable",
+    async () => {
+      // Port 1 on loopback: nothing listens there, so the connection is
+      // refused immediately instead of timing out. No real database — test
+      // or otherwise — is ever touched by this client.
+      const unreachablePrisma = createPrismaClient(
+        "postgresql://postgres:postgres@127.0.0.1:1/postgres",
+      );
+
+      try {
+        await redis.rpush(queueKey, ...events.map((event) => JSON.stringify(event)));
+
+        // drain() moves entries onto the processing list before it ever
+        // touches Postgres (insert-before-LREM, drain.ts), so the failed
+        // insert below must still leave all 5 sitting there — and it must
+        // reject, not resolve, for the loop above to ever see the failure.
+        //
+        // Plain try/catch rather than `expect(...).rejects.toThrow()`: that
+        // matcher was found to hang indefinitely against this exact
+        // rejection (a Prisma driver-adapter connection error) under this
+        // bun version, while a manual try/catch on the identical promise
+        // resolves in under a second — verified in isolation outside this
+        // suite. Tracked as a bun:test quirk, not a change of what's proved.
+        let drainThrew = false;
+        try {
+          await drain(redis, unreachablePrisma, queueKey);
+        } catch {
+          drainThrew = true;
+        }
+        expect(drainThrew).toBe(true);
+
+        const rows = await prisma.rawEvent.findMany({ where: { siteId } });
+        expect(rows).toHaveLength(0);
+
+        expect(await redis.llen(queueKey)).toBe(0);
+        expect(await redis.llen(processingKey)).toBe(5);
+
+        // recoverProcessing (task 16) is what turns "stranded on the
+        // processing list" into "recoverable" — it must return every entry
+        // to the queue with nothing lost.
+        const recoveredCount = await recoverProcessing(redis, queueKey);
+        expect(recoveredCount).toBe(5);
+        expect(await redis.llen(queueKey)).toBe(5);
+        expect(await redis.llen(processingKey)).toBe(0);
+
+        const recoveredEntries = await redis.lrange(queueKey, 0, -1);
+        const recoveredEventIds = new Set(
+          recoveredEntries.map((raw) => (JSON.parse(raw) as { eventId: string }).eventId),
+        );
+        expect(recoveredEventIds).toEqual(new Set(events.map((event) => event.eventId)));
+      } finally {
+        await redis.del(queueKey, processingKey);
+        await prisma.rawEvent.deleteMany({ where: { siteId } });
+        await unreachablePrisma.$disconnect();
+      }
+    },
+    60_000,
+  );
+}
