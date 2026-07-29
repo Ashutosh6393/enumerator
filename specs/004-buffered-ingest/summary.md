@@ -876,8 +876,9 @@ every test revision as needing scrutiny.
 ## Verify it yourself
 
 ```bash
-cd apps/worker && bun test                  # expect 6 pass, 0 fail (~69s — see the flake note above)
+cd apps/worker && bun test                  # expect 6 pass, 0 fail (~8s, after pipelining)
 cd packages/db && bun test                  # expect 2 pass, 0 fail
+bun run test                                # whole repo, serialized — expect 4/4 tasks (~20s)
 bun x turbo run typecheck                   # expect 4/4 workspaces clean
 bun run check-ingest-imports                # expect exit 0, "clean" — apps/web's import path is unchanged
 ```
@@ -887,8 +888,9 @@ with `DATABASE_URL` or `REDIS_URL` unset. It should exit immediately with a Zod 
 error naming the missing variable — not start and fail silently on the first drain cycle.
 That fail-fast behaviour is what `env.ts` exists for.
 
-**If re-running the worker suite after a red `turbo run test`:** re-run `apps/worker`'s suite
-alone before treating a failure as real — see "Two things need a decision at this gate," item 2.
+**Use `bun run test` from the root, not `bun x turbo run test`.** Only the root script passes
+`--concurrency=1`; the bare turbo command still runs the workspaces in parallel and can still
+flake against the shared hosted Redis and Neon branch. See Deferred work item 2.
 
 ---
 
