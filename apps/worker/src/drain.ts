@@ -15,6 +15,19 @@ function safeJsonParse(raw: string): unknown {
   }
 }
 
+// ioredis gives one [error, result] pair per command in a pipeline, and a
+// failed command does not reject the `exec()`. The sequential version this
+// replaced threw at the first failing command, so rethrowing here keeps that
+// behaviour: whatever was already moved stays on the processing list, which
+// is exactly the recoverable state the old loop left behind.
+function throwFirstError(results: [Error | null, unknown][] | null): void {
+  for (const [error] of results ?? []) {
+    if (error) {
+      throw error;
+    }
+  }
+}
+
 // One cycle: move up to 100 entries onto a companion processing list, insert
 // them, then remove only what was actually inserted. Insert-before-LREM is
 // what makes this at-least-once rather than at-most-once: if the process
@@ -32,14 +45,34 @@ export async function drain(
 ): Promise<void> {
   const processingKey = `${queueKey}:processing`;
 
-  const rawEntries: string[] = [];
-  for (let i = 0; i < MAX_BATCH_SIZE; i++) {
-    const entry = await redis.lmove(queueKey, processingKey, "LEFT", "RIGHT");
-    if (entry === null) {
-      break;
-    }
-    rawEntries.push(entry);
+  // Size the batch from the queue depth so an idle cycle costs one round trip
+  // instead of MAX_BATCH_SIZE no-op LMOVEs. The read is deliberately racy: if
+  // the queue grew since, the surplus waits for the next cycle, and if it
+  // shrank, the extra LMOVEs return null and are skipped below. Neither can
+  // exceed the bound, which is what T-21 pins.
+  const queueDepth = await redis.llen(queueKey);
+  if (queueDepth === 0) {
+    return;
   }
+  const batchSize = Math.min(queueDepth, MAX_BATCH_SIZE);
+
+  // One round trip for the whole batch. A pipeline only batches delivery — it
+  // does not merge the commands — so each LMOVE is still executed atomically
+  // server-side, and the per-entry crash safety that makes LMOVE the right
+  // primitive here is unchanged. LPOP + RPUSH would be one command shorter and
+  // would lose an entry that died between the two.
+  const moves = redis.pipeline();
+  for (let i = 0; i < batchSize; i++) {
+    moves.lmove(queueKey, processingKey, "LEFT", "RIGHT");
+  }
+  const moved = await moves.exec();
+  throwFirstError(moved);
+
+  const rawEntries = (moved ?? [])
+    .map(([, value]) => value)
+    // A null means the queue emptied under us — skip it, do not treat it as an
+    // entry. Anything non-string is not something we put on the list.
+    .filter((value): value is string => typeof value === "string");
 
   if (rawEntries.length === 0) {
     return;
@@ -80,8 +113,12 @@ export async function drain(
   await insertRawEvents(prisma, rowsToInsert);
 
   // Only remove entries from the processing list once the insert has
-  // returned successfully - see the insert-before-LREM note above.
+  // returned successfully - see the insert-before-LREM note above. One round
+  // trip again; `count: 1` per entry so duplicate payloads on the list lose
+  // exactly one copy each rather than all of them.
+  const removals = redis.pipeline();
   for (const raw of rawEntries) {
-    await redis.lrem(processingKey, 1, raw);
+    removals.lrem(processingKey, 1, raw);
   }
+  throwFirstError(await removals.exec());
 }
