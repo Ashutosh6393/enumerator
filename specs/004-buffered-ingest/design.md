@@ -414,10 +414,14 @@ All five answered by Ashutosh on 2026-07-27, at the spec gate.
   hosting is decided and a host-provided header (`x-vercel-ip-country`, `CF-IPCountry`) may
   remove the need for a database entirely.
 - [x] **Where does the worker run?** Development: `bun run --watch`, wired as `apps/worker`'s
-  `dev` script so `turbo run dev` starts it alongside Next. **Production is deliberately
-  deferred and must be revisited during implementation** — see the note on task 13 in
-  `implementation.md`. It is not a blocker, but it is not free either: if the worker becomes a
-  cron invocation rather than a persistent loop, task 17's backoff means something different.
+  `dev` script so `turbo run dev` starts it alongside Next. **Production answered 2026-07-30:
+  a persistent Fly Machine** — [ADR-016](../../docs/adr/016-fly-machines-for-the-worker.md),
+  `tech-stack.yaml` is at version 6. Deferred through slice 3 on the basis that `drain()` is
+  identical either way, and settled before slice 4 as planned. It was not free: the alternative
+  was Vercel Cron, which would have made the schedule itself the retry and left task 17's
+  growing delay with nowhere to keep a failure count. **Task 17's shape is therefore fixed —
+  growing in-process backoff, count held in the loop.** No `fly.toml` or `Dockerfile` is written
+  by this spec; deploy config lands with the slice that deploys.
 - [x] **Pre-existing config breakage.** Fixed ahead of this spec in its own commit — the
   tsconfig `extends` name, the missing workspace dependency, and the `check-types` / `typecheck`
   task-name mismatch that hid both. `apps/web` now typechecks under `strict`.
