@@ -8,7 +8,7 @@ Update it after every task. Never batch updates.
 - **Status:** in-progress
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** slice 1 is **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3)). Slice 2 is in progress, starting at task 7. **Nothing is blocked** — the IP question was answered on 2026-07-28 by [ADR-015](../../docs/adr/015-vercel-hosting-trusted-client-ip.md).
+- **Current task:** slices 1, 2 and 2b are **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8)). Slice 3 is in progress on `feat/worker-drain`; task 12 is done, task 13 is next. **Nothing is blocked** — the Postgres question was answered on 2026-07-29 (Neon, with a separate branch for tests).
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -50,7 +50,7 @@ In dependency order. Each task must be independently testable and map to test ID
 | 10 | Wire checks 3–5 into the route in ADR-008's order — **one check per cycle, not all three at once** | 5, 7, 8, 9 | T-10, T-12, T-14, T-15, T-16 | 2 | `done` | 1/3 per cycle | next commit |
 | 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2b | `done` | 1/3 | `a145814` |
 | 11b | Resolve `tsconfig` path aliases in the checker; cover the directory branch of the deny-list | 11 | T-17 | 2b | `done` | 1/3 | `a145814` |
-| 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `pending` | 0/3 | — |
+| 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `done` | 1/3 | this commit |
 | 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `pending` | 0/3 | — |
 | 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19, T-23 | 3 | `pending` | 0/3 | — |
 | 15 | `apps/worker/src/drain.ts`: LMOVE ≤100 to processing, insert, LREM. Re-validate the payload on process | 14 | T-18, T-19, T-21 | 3 | `pending` | 0/3 | — |
@@ -74,20 +74,19 @@ origin, then rate limit — each with its own failing test first. Wiring all thr
 T-10, T-12, T-14, T-15 and T-16 green simultaneously and you lose the red step on every one of
 them, which is exactly what happened to four of task 5's six test IDs.
 
-**Tasks 11 and 11b are marked `pending` here, but the code exists and is green** on
-`feat/ingest-import-check`, stacked on `feat/ingest-guards`. Slice 2 came to 10 non-test
-files / 521 lines when built as one PR — over the 5–7 file / 500-line limit in
-`.claude/rules/git.md` — so task 11's checker was split into its own PR (slice 2b). This
-table tracks what has landed on `feat/ingest-guards`; it will flip to `done` when slice 2b
-merges.
+**Tasks 11 and 11b merged with slice 2b** ([#8](https://github.com/Ashutosh6393/enumerator/pull/8)).
+Slice 2 came to 10 non-test files / 521 lines when built as one PR — over the 5–7 file /
+500-line limit in `.claude/rules/git.md` — so task 11's checker shipped as its own stacked PR.
 
-**Task 13 carries a deferred decision.** The `dev` script is settled (`bun run --watch` under
-`turbo run dev`). **Where the worker runs in production is not, and must be raised when this
-task is reached** rather than assumed. `hosting / deploy target` is `undecided` in
-`tech-stack.yaml`, and the answer changes task 17: a persistent polling loop wants growing
-backoff, whereas a cron-invoked drain wants the invocation to exit and the schedule to be the
-retry. Build task 13 for the persistent-loop shape, flag it, and do not let the deferral pass
-silently into task 17.
+**Task 13's deferred decision was raised on 2026-07-29 and deliberately left open.** The `dev`
+script is settled (`bun run --watch` under `turbo run dev`). **Where the worker runs in
+production is still `undecided` in `tech-stack.yaml`** — it is the last entry there. Asked at
+the point the task was reached rather than assumed; the answer was **build the persistent-loop
+shape now and decide before slice 4**. That is safe because task 15's `drain()` is identical
+either way — only the entry point that calls it, and task 17's retry, differ. **Task 17 must
+not start until this is settled:** a persistent loop wants growing in-process backoff, whereas
+a cron-invoked drain wants the invocation to exit and the schedule to be the retry, and in that
+world "growing delay" has nowhere to live without persisting a failure count.
 
 ### Attempt budget
 
@@ -113,9 +112,9 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 | Slice | Contains | Files | State | PR |
 |---|---|---|---|---|
 | 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `merged` | [#3](https://github.com/Ashutosh6393/enumerator/pull/3) |
-| 2 | Tasks 7–10b — origin, site cache, client IP, rate limit | 7 | `awaiting review` | — |
-| 2b | Tasks 11, 11b — import graph CI check, stacked on slice 2 (`feat/ingest-import-check`) | 3 | `awaiting review` | — |
-| 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `pending` | — |
+| 2 | Tasks 7–10b — origin, site cache, client IP, rate limit | 7 | `merged` | [#7](https://github.com/Ashutosh6393/enumerator/pull/7) |
+| 2b | Tasks 11, 11b — import graph CI check, stacked on slice 2 | 3 | `merged` | [#8](https://github.com/Ashutosh6393/enumerator/pull/8) |
+| 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `in progress` (`feat/worker-drain`) | — |
 | 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
 
 **Slice 1 ships a public unauthenticated endpoint with no rate limit.** It must not be
@@ -126,13 +125,16 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 
 ## Blocked
 
-**Nothing is blocked.** Slice 2 (tasks 7–10b) is complete and at the human gate.
+**Nothing is blocked.** Slices 1, 2 and 2b are merged. **This branch is slice 3** — tasks
+12–15, on `feat/worker-drain`. Task 12 is done; task 13 is next.
 
-**This branch is slice 2b — tasks 11 and 11b.** It stacks on `feat/ingest-guards` (slice 2) and
-must be reviewed and merged after it. They were split
-out because slice 2 built as one came to 10 non-test files and 521 lines, over the 5–7 file /
-500-line rule in `.claude/rules/git.md`. Split, this slice is 7 files / 199 lines and slice 2b
-is 3 files / 322 lines — both inside the limit, both independently revertible.
+**Slice 3 needed a real Postgres and there was none** — no `DATABASE_URL`, no `psql`, no
+Docker on the machine. Raised before any code was written rather than worked around, because
+`CLAUDE.md` forbids mocking Postgres in these tests, so a mocked database would have produced
+a green suite proving nothing. Answered on 2026-07-29: **Neon, with a separate branch for
+tests** (`TEST_DATABASE_URL`), so the drain tests can truncate `raw_events` without touching
+dev data. `packages/db/.env` is git-ignored and was written by the human, never read by an
+agent.
 
 ### Open for the gate
 
@@ -207,6 +209,52 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 ## Session notes
 
 Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-29 — task 12 done, slice 3 started
+
+- **Done: task 12** (attempt 1/3). `packages/db` exists: `RawEvent` per `design.md`,
+  `prisma migrate dev --name create_raw_events` against the dev branch, then
+  `PRISMA_TARGET=test prisma migrate deploy` against the test branch. Migration SQL
+  confirms `CONSTRAINT "raw_events_pkey" PRIMARY KEY ("event_id","received_at")`.
+  `src/client.ts` is the package's single public entry — `createPrismaClient(connectionString)`
+  plus re-exported types, **no module-load-time singleton** (slice 1's shared-client
+  teardown race is on record in the Test revisions table; don't reintroduce it).
+- **Prisma 7 is not the Prisma in your training data.** Three breaking differences, all
+  verified against the docs rather than assumed:
+  - Generator is `provider = "prisma-client"` with an explicit `output`, not `prisma-client-js`.
+  - **A driver adapter is mandatory.** `new PrismaClient({ adapter })` with `PrismaPg`
+    from `@prisma/adapter-pg`; a bare `new PrismaClient()` does not connect.
+  - **`url` and `directUrl` are gone from `schema.prisma`.** Connection config moved to
+    `prisma.config.ts`, whose datasource has only `url` and `shadowDatabaseUrl` — there
+    is no `directUrl` concept at all. `tech-stack.yaml`'s "pooled for the app, direct for
+    migrations" rule still holds, but the mechanism differs from what `design.md`
+    describes. `PRISMA_TARGET=test` switches the CLI to the Neon test branch.
+- **Import the generated client as `../generated/prisma/client`, never the bare
+  directory.** Prisma 7 emits no `index.ts`, so `../generated/prisma` does not resolve.
+  The first fix attempted was a post-generate script writing an `index.ts` shim; it was
+  removed. The generated `client.ts` header says outright "🟢 You can import this file
+  directly", so the shim solved a problem that did not exist — and it wrote into a
+  generated directory (`CLAUDE.md` rule 4) and broke silently for anyone running
+  `prisma generate` directly instead of via `db:generate`.
+- **T-23's red step was weak, and the test was strengthened rather than dressed up.**
+  The first red failed on `Cannot find module`, which is a broken red, not a genuine one
+  — it would have failed identically whether the key was composite or not. Worse, T-23 as
+  originally written (two rows, differing `received_at`, both persist) **also passes
+  against a table with no primary key at all**. A second assertion was added: an
+  identical `(event_id, received_at)` pair must be rejected. The two together pin the key
+  exactly — the first rules out `event_id` alone, the second proves the composite key is
+  enforced.
+- **Two traps for the next person writing Prisma tests here:**
+  - `expect(...).rejects` does **not** work on Prisma calls. Prisma returns a custom
+    `PrismaPromise`, which bun:test's matcher does not recognise as awaitable. Use
+    `try/catch` and assert on a boolean.
+  - Give each test its own `eventId`. Arrange steps collide with the previous test's rows
+    otherwise, because `afterAll` has not run yet.
+- **A `pg-connection-string` deprecation warning prints on every DB test run** —
+  `sslmode=require` is now treated as an alias for `verify-full`. Noise, not a failure,
+  but it will get louder. Not fixed here: it lives in the connection string, not the code.
+- State: 78 test declarations (was 76), `@enumerator/db` 2 pass, `web` 44 pass,
+  `@enumerator/shared` 29 pass. `turbo run typecheck` and `turbo run test` both clean.
 
 ### 2026-07-29 — task 11 coded, awaiting test agent sign-off
 
