@@ -33,6 +33,21 @@
         "typescript": "^5",
       },
     },
+    "apps/worker": {
+      "name": "@enumerator/worker",
+      "version": "0.0.0",
+      "dependencies": {
+        "@enumerator/db": "workspace:*",
+        "@enumerator/shared": "workspace:*",
+        "ioredis": "^5.11.1",
+        "zod": "^4.4.3",
+      },
+      "devDependencies": {
+        "@enumerator/typescript-config": "workspace:*",
+        "@types/bun": "^1.3.14",
+        "typescript": "^5",
+      },
+    },
     "packages/db": {
       "name": "@enumerator/db",
       "version": "0.0.0",
@@ -100,6 +115,8 @@
     "@enumerator/shared": ["@enumerator/shared@workspace:packages/shared"],
 
     "@enumerator/typescript-config": ["@enumerator/typescript-config@workspace:packages/typescript-config"],
+
+    "@enumerator/worker": ["@enumerator/worker@workspace:apps/worker"],
 
     "@img/colour": ["@img/colour@1.1.0", "", {}, "sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ=="],
 

@@ -8,7 +8,7 @@ Update it after every task. Never batch updates.
 - **Status:** in-progress
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** slices 1, 2 and 2b are **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8)). Slice 3 is in progress on `feat/worker-drain`; task 12 is done, task 13 is next. **Nothing is blocked** — the Postgres question was answered on 2026-07-29 (Neon, with a separate branch for tests).
+- **Current task:** slices 1, 2 and 2b are **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8)). Slice 3 is in progress on `feat/worker-drain`; tasks 12 and 13 are done, **task 14 is next**. **Nothing is blocked** — the Postgres question was answered on 2026-07-29 (Neon, with a separate branch for tests).
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -51,7 +51,7 @@ In dependency order. Each task must be independently testable and map to test ID
 | 11 | `scripts/check-ingest-imports.ts` + turbo task: fail if the route's import graph widens | 10 | T-17 | 2b | `done` | 1/3 | `a145814` |
 | 11b | Resolve `tsconfig` path aliases in the checker; cover the directory branch of the deny-list | 11 | T-17 | 2b | `done` | 1/3 | `a145814` |
 | 12 | `packages/db`: Prisma setup, `RawEvent` model with `@@id([eventId, receivedAt])`, first migration | — | T-23 | 3 | `done` | 1/3 | this commit |
-| 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `pending` | 0/3 | — |
+| 13 | `apps/worker`: package scaffold, env schema, entry point, `dev` script as `bun run --watch`, workspace registration | 12 | — | 3 | `done` | 1/3 | this commit |
 | 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19, T-23 | 3 | `pending` | 0/3 | — |
 | 15 | `apps/worker/src/drain.ts`: LMOVE ≤100 to processing, insert, LREM. Re-validate the payload on process | 14 | T-18, T-19, T-21 | 3 | `pending` | 0/3 | — |
 | 16 | Recover orphaned processing entries on worker start | 15 | T-20 | 4 | `pending` | 0/3 | — |
@@ -126,7 +126,7 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 ## Blocked
 
 **Nothing is blocked.** Slices 1, 2 and 2b are merged. **This branch is slice 3** — tasks
-12–15, on `feat/worker-drain`. Task 12 is done; task 13 is next.
+12–15, on `feat/worker-drain`. Tasks 12 and 13 are done; task 14 is next.
 
 **Slice 3 needed a real Postgres and there was none** — no `DATABASE_URL`, no `psql`, no
 Docker on the machine. Raised before any code was written rather than worked around, because
@@ -209,6 +209,90 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 ## Session notes
 
 Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-29 — task 13 done
+
+- **Done (attempt 1/3).** No test IDs map to this task, so there was no red step and no
+  test-agent sign-off in the usual sense — with no tests to run, the gate was instead:
+  `turbo run typecheck` clean across all four workspaces, the full suite still green, and
+  the boot behaviour checked by running the process. Recorded plainly because "done with
+  no test agent involved" is a weaker claim than the other `done` rows in the table, and
+  a reader should not have to guess which kind they are looking at.
+- **Verification performed by the coordinator after the coder's report:**
+  - Fail-fast confirmed by running the entry point from a directory with no loadable
+    `.env` (Bun reloads `apps/worker/.env` from disk, so unsetting shell vars proves
+    nothing — the earlier attempt to test it that way was invalid). Exit code 1, ZodError
+    naming both missing vars, no other output.
+  - The signal finding was reproduced independently with a minimal probe carrying the same
+    handler shape and nothing else. It hung identically, confirming the limitation is the
+    OS and not this code.
+- New: `apps/worker/package.json`, `tsconfig.json`, `.env.example`, `src/env.ts`,
+  `src/index.ts`. Workspace registration needed no root `package.json` edit — `apps/*`
+  already globbed it; `bun install` and `turbo run typecheck` both list
+  `@enumerator/worker` without any other change. `bun.lock` updated by `bun install` (17
+  lines, new workspace entry only).
+- `env.ts` mirrors `apps/web/src/server/lib/env.ts`'s pattern: Zod, parsed once at
+  import. Only `DATABASE_URL` (pooled Neon string) and `REDIS_URL` — nothing else reads
+  env yet, so nothing else is declared.
+- `index.ts` builds the persistent-loop shape settled for this task (see the note below
+  the task table): parses env at import (fail fast), logs on start, registers
+  `SIGINT`/`SIGTERM` handlers that log and resolve a promise the module `await`s at
+  top level, which is what keeps the process alive — plain `process.on()` registration
+  does **not** keep Bun's event loop open by itself, discovered while testing (see
+  below). No drain loop body — task 15 owns that.
+- **A real bug caught by testing, not by inspection:** the first version of `index.ts`
+  registered the signal handlers but had nothing else to keep the event loop alive, so
+  the process exited (code 0) within ~1 second of boot on its own — it never actually
+  waited for a signal. `time bun run src/index.ts` measured ~0.98s wall time against a 3s
+  window, which is what exposed it. Fixed by `await`-ing a promise that only the
+  shutdown handler resolves. This is worth flagging because the "boots and stays alive"
+  requirement is exactly the property a quick manual glance at the file would have
+  missed — it looked complete without ever blocking.
+- **Windows can't verify the SIGTERM/SIGINT round-trip on this machine, and that is an
+  OS limitation, not a code question.** Node's own docs: SIGTERM is not interceptable on
+  Windows — it terminates the process unconditionally — and SIGINT only reaches a
+  registered handler through a real console Ctrl+C event, not a signal sent
+  programmatically to another process. Verified this three ways: (1) `kill -SIGINT`/
+  `-SIGTERM` via git-bash against the real Windows PID (found via `ps aux`'s WINPID
+  column) terminated the process without the handler's log line ever printing; (2)
+  `Bun.spawn(...).kill("SIGTERM"/"SIGINT")` gave the same result — exit code 143/130,
+  the *un*caught signal codes, with no handler output; (3) emitting the same event
+  in-process (`process.emit("SIGINT")`, no OS involved) hit the handler immediately and
+  exited 0 as designed, isolating that the handler logic itself is correct and the gap
+  is OS signal delivery, not the code. What I could verify cleanly: the process starts,
+  logs, and stays running for the whole of a 3-second window before an external
+  `timeout` kill (`real 0m3.2s`, `exit 124`), i.e. it is genuinely long-lived. The
+  graceful-exit path will need re-confirming on whatever host slice 4 actually deploys
+  to (still `undecided` in `tech-stack.yaml`) since that is where SIGTERM has its normal
+  POSIX meaning.
+- `turbo.json`'s pre-existing uncommitted diff (a comment removed from the `test` task)
+  predates this session and was not touched.
+- `bun run lint` fails at the repo root and in `packages/db` identically
+  (`command not found: biome`) — pre-existing, unrelated to this task, not fixed here.
+  Confirmed against `HEAD~1`: the root `lint` script already read `biome check .` while
+  `biome` is only a devDependency of `apps/web`, so it has never resolved from the root.
+  **Reported rather than fixed** — it is outside this slice's blast radius.
+- **`apps/worker` has no `test` script yet, deliberately, and task 14 must add it back.**
+  The coder's scaffold included `"test": "bun test"`, which broke `turbo run test`
+  repo-wide: Bun exits 1 on `0 test files matching` when a package has no tests, so the
+  whole suite went red the moment an empty workspace joined it. Removed rather than
+  papered over — the alternatives were a placeholder test asserting nothing, or a
+  `|| true` that would swallow real failures later. **Task 14 adds the first worker test
+  (T-18/T-19) and must restore the script in the same commit**, or those tests will exist
+  and silently never run, which is worse than not having them.
+- **One dead branch removed.** `index.ts` logged
+  `redis=${env.REDIS_URL ? "configured" : "unconfigured"}`, but `EnvSchema` already
+  guarantees `REDIS_URL` is a non-empty string, so the false arm was unreachable. Removing
+  it orphaned the `env` binding, so the import became a side-effect-only `import "./env"`
+  — **which is load-bearing**: it is what performs the boot-time validation. Commented
+  accordingly, because a side-effect import is exactly the thing a future tidy-up deletes.
+  Re-verified fail-fast after the change.
+- The `if (shuttingDown) return;` guard was reviewed and **kept**. It is not dead: SIGINT
+  followed by SIGTERM is reachable, and while resolving the promise twice is harmless, the
+  guard stops a duplicate shutdown log.
+- State: `bun x turbo run typecheck` — 4 tasks, all clean, `@enumerator/worker` included.
+  `bun x turbo run test` — 3 tasks green (`@enumerator/db` 2, `@enumerator/shared` 29,
+  `web` 44); `@enumerator/worker` correctly has no test task yet.
 
 ### 2026-07-29 — task 12 done, slice 3 started
 
