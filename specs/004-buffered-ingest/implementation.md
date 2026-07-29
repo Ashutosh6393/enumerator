@@ -8,7 +8,7 @@ Update it after every task. Never batch updates.
 - **Status:** in-progress
 - **Branch:** `feat/buffered-ingest`
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** slices 1, 2 and 2b are **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8)). **Slice 3 is complete — tasks 12, 13, 14 and 15 are all done, and it is at the human gate.** Slice 4 (tasks 16–18) is next, but **task 17 must not start until where the worker runs in production is settled** — see the note under the task table. **Nothing is blocked.** **Read the flaky-suite note in the session log before trusting a red `turbo run test`.**
+- **Current task:** slices 1, 2 and 2b are **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8)). **Slice 3 is merged too** ([#9](https://github.com/Ashutosh6393/enumerator/pull/9)) — tasks 12, 13, 14 and 15 are all done. **Slice 4 (tasks 16–18) is next and nothing gates it any more:** where the worker runs in production was settled on 2026-07-30 as a persistent Fly Machine ([ADR-016](../../docs/adr/016-fly-machines-for-the-worker.md)), which fixes task 17's shape as growing in-process backoff. **Nothing is blocked.** **Use `bun run test` from the root, not `bun x turbo run test`** — only the root script serialises the workspaces.
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -55,7 +55,7 @@ In dependency order. Each task must be independently testable and map to test ID
 | 14 | `apps/worker/src/raw-events.repository.ts`: raw-SQL bulk insert, conflict-ignore on the composite key | 12, 13 | T-18, T-19 (repository half), T-23 | 3 | `done` | 1/3 | `80a336f` |
 | 15 | `apps/worker/src/drain.ts`: LMOVE ≤100 to processing, insert, LREM. Re-validate the payload on process | 14 | T-18, T-19, T-21 | 3 | `done` | 1/3 | this commit |
 | 16 | Recover orphaned processing entries on worker start | 15 | T-20 | 4 | `pending` | 0/3 | — |
-| 17 | Retry with growing delay when Postgres is unreachable; leave entries recoverable | 15 | T-22 | 4 | `pending` | 0/3 | — |
+| 17 | Retry with **growing in-process** delay when Postgres is unreachable; leave entries recoverable (ADR-016) | 15 | T-22 | 4 | `pending` | 0/3 | — |
 | 18 | `apps/worker/src/health.ts`: expose and log queue depth | 15 | T-24 | 4 | `pending` | 0/3 | — |
 
 **Task 5 is done.** It cost one attempt per cycle and never came near the budget. What it did
@@ -78,15 +78,25 @@ them, which is exactly what happened to four of task 5's six test IDs.
 Slice 2 came to 10 non-test files / 521 lines when built as one PR — over the 5–7 file /
 500-line limit in `.claude/rules/git.md` — so task 11's checker shipped as its own stacked PR.
 
-**Task 13's deferred decision was raised on 2026-07-29 and deliberately left open.** The `dev`
-script is settled (`bun run --watch` under `turbo run dev`). **Where the worker runs in
-production is still `undecided` in `tech-stack.yaml`** — it is the last entry there. Asked at
-the point the task was reached rather than assumed; the answer was **build the persistent-loop
-shape now and decide before slice 4**. That is safe because task 15's `drain()` is identical
-either way — only the entry point that calls it, and task 17's retry, differ. **Task 17 must
-not start until this is settled:** a persistent loop wants growing in-process backoff, whereas
-a cron-invoked drain wants the invocation to exit and the schedule to be the retry, and in that
-world "growing delay" has nowhere to live without persisting a failure count.
+**Task 13's deferred decision was answered on 2026-07-30: a persistent Fly Machine**
+([ADR-016](../../docs/adr/016-fly-machines-for-the-worker.md), `tech-stack.yaml` v6). It was
+raised at the point task 13 was reached and deliberately left open through slice 3, on the basis
+that task 15's `drain()` is identical either way — only the entry point and task 17's retry
+differ. That held: nothing in slice 3 changed when the answer arrived.
+
+**Task 17 is unblocked and its shape is now fixed — growing in-process backoff, failure count
+held in the loop.** The rejected alternative was Vercel Cron, where the invocation exits and the
+schedule *is* the retry; in that shape "growing delay" has nowhere to live without persisting a
+count to Redis or Postgres, and the worker would acquire state it does not otherwise need.
+**Do not persist a failure count.** Two Fly specifics that bear on the worker's code rather than
+its config: the entrypoint must be PID 1 or `exec` into the process, or the signal reaches a
+shell and task 13's graceful shutdown is silently dead; and `fly machine stop` sends SIGINT while
+a machine stop sends SIGTERM, so `index.ts` handling both is load-bearing, not belt-and-braces.
+
+**No `fly.toml` or `Dockerfile` is written by slice 4.** Slice 4's blast radius is `drain.ts` and
+`health.ts`; deploy config lands with the slice that actually deploys. `kill_timeout` needs
+raising above Fly's 5s default when it does, but that is an optimisation — `drain()` inserts
+before it `LREM`s, so a cycle killed mid-flight stays recoverable by task 16.
 
 ### Attempt budget
 
@@ -114,7 +124,8 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 | 1 | Tasks 1–6 — script, route, hash, Redis push | 7 | `merged` | [#3](https://github.com/Ashutosh6393/enumerator/pull/3) |
 | 2 | Tasks 7–10b — origin, site cache, client IP, rate limit | 7 | `merged` | [#7](https://github.com/Ashutosh6393/enumerator/pull/7) |
 | 2b | Tasks 11, 11b — import graph CI check, stacked on slice 2 | 3 | `merged` | [#8](https://github.com/Ashutosh6393/enumerator/pull/8) |
-| 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `in progress` (`feat/worker-drain`) | — |
+| 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `merged` | [#9](https://github.com/Ashutosh6393/enumerator/pull/9) |
+| 3b | ADR-016 — where the worker runs, docs only, stacked on slice 3 | 0 source | `merged` | [#10](https://github.com/Ashutosh6393/enumerator/pull/10) |
 | 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
 
 **Slice 1 ships a public unauthenticated endpoint with no rate limit.** It must not be
@@ -125,8 +136,14 @@ alternative is reordering slices 1 and 2, which is the human's call at the gate.
 
 ## Blocked
 
-**Nothing is blocked.** Slices 1, 2 and 2b are merged. **This branch is slice 3** — tasks
-12–15, on `feat/worker-drain`. All four are done and the slice is at the human gate.
+**Nothing is blocked.** Slices 1, 2, 2b and 3 are all merged — slice 3 as
+[#9](https://github.com/Ashutosh6393/enumerator/pull/9) on 2026-07-29, tasks 12–15.
+
+> **This table said "at the human gate" with an empty PR column for a day after #9 merged**, and
+> an agent resuming the feature read it and reported slice 3 as unmerged. `implementation.md` is
+> the source of truth for state, so a stale row here is not a cosmetic problem — the merge is the
+> one event that has no commit of its own to carry the update, which is exactly why it gets
+> missed. **Update the PR slices table when a PR merges, not when the next slice starts.**
 
 **Slice 3 needed a real Postgres and there was none** — no `DATABASE_URL`, no `psql`, no
 Docker on the machine. Raised before any code was written rather than worked around, because
@@ -217,6 +234,31 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 ## Session notes
 
 Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-30 — worker hosting settled, slice 3 raised as a PR
+
+- **The worker runs on Fly, as a persistent Machine.**
+  [ADR-016](../../docs/adr/016-fly-machines-for-the-worker.md), `tech-stack.yaml` v6.
+  `where the worker process runs` is gone from `undecided`; **`CI/CD provider` is now the only
+  hosting-adjacent entry left there.**
+- **This unblocks task 17 and fixes its shape.** Growing in-process backoff, count in the loop.
+  The decision was made *on* that question — Vercel Cron was the real alternative and lost
+  because making the schedule the retry forces the failure count into Redis or Postgres.
+- **Docs-only change, no source touched.** Verified: the diff adds no file under `apps/` or
+  `packages/`. It ships as its own PR ([#10](https://github.com/Ashutosh6393/enumerator/pull/10),
+  slice 3b) rather than inside slice 3, because **slice 3 had already merged as
+  [#9](https://github.com/Ashutosh6393/enumerator/pull/9) the day before** — the PR slices table
+  still said `in progress`, see the note under Blocked.
+- **A gap was found and closed while writing the index: `docs/adr/README.md` never listed
+  ADR-015.** It has been out of date since 2026-07-28. Both 015 and 016 are in the table now.
+  Worth noting that the index is hand-written Tier 2 prose, not a generated block, so
+  `docs:check` was never going to catch this — the only thing that catches it is someone adding
+  the next ADR and looking.
+- **Fly's signal behaviour was read, not recalled**, because task 13's shutdown handlers depend
+  on it and Windows could never exercise them. Fly sends `kill_signal` (default SIGTERM) to
+  PID 1 then SIGKILL after `kill_timeout` (default 5s); `fly machine stop` defaults to SIGINT.
+  `index.ts` handles both, so both paths work — but **only if the entrypoint is PID 1 or
+  `exec`s**, which is the trap worth remembering when the deploy config is written.
 
 ### 2026-07-30 — the two gate findings fixed
 

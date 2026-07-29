@@ -83,12 +83,17 @@ not what we know now.}
 | [012](012-defer-custom-events-cut-share-count.md) | Defer custom events to a later version, and cut share count entirely | accepted | 2026-07-27 |
 | [013](013-hybrid-read-path-freshness.md) | Serve history from rollups, today from raw events, and "right now" from Redis | accepted | 2026-07-27 |
 | [014](014-ioredis-as-the-redis-client.md) | Use ioredis as the Redis client | accepted | 2026-07-27 |
+| [015](015-vercel-hosting-trusted-client-ip.md) | Vercel as the deploy target, and the trusted client IP | accepted | 2026-07-28 |
+| [016](016-fly-machines-for-the-worker.md) | Run the worker as a persistent Fly Machine | accepted | 2026-07-30 |
 
 ADRs 001–013 derive from `docs/system-design.md` §6 and were written together, so they share a
 date. Each cites its source sections and is independently supersedable.
 
-ADR-014 came later, from a gap found while specifying build step 1: the stack named Redis but
-never named the client. Expect more of these — a spec is where an unstated decision surfaces.
+ADRs 014–016 came later, each from a gap found while building step 1 rather than while designing
+it. The stack named Redis but never named the client (014); ADR-002 hashed the client IP but never
+said where the route reads it from (015); ADR-004 required a worker but never said where it runs
+(016). Expect more of these — a spec is where an unstated decision surfaces, and the pattern is
+that the gap is found by the task that trips over it, not by review.
 
 ## Build order
 

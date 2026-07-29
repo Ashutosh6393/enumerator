@@ -864,20 +864,24 @@ every test revision as needing scrutiny.
 - **There is no CI in this repo.** No `.github/workflows`, `CI/CD provider` still `undecided`
   in `tech-stack.yaml`. The import checker from slice 2b works and fails correctly when run by
   hand, but nothing runs it on a pull request, so the ADR-005 tripwire does not block a merge.
-- **Where the worker runs in production is still `undecided`** in `tech-stack.yaml` — the last
-  entry there. This slice deliberately builds the persistent-loop shape either way (task 15's
-  `drain()` is identical regardless), but **task 17 (slice 4, retry with growing delay) must
-  not start until this is settled**: a persistent loop wants in-process backoff; a
-  cron-invoked drain wants the schedule itself to be the retry, and "growing delay" has
-  nowhere to persist a failure count in that shape.
+- ~~**Where the worker runs in production is still `undecided`.**~~ **Settled 2026-07-30: a
+  persistent Fly Machine** ([ADR-016](../../docs/adr/016-fly-machines-for-the-worker.md),
+  `tech-stack.yaml` v6). This is the decision task 13 deferred. It shipped **after** slice 3
+  merged, as its own docs-only PR
+  ([#10](https://github.com/Ashutosh6393/enumerator/pull/10), slice 3b) — no file under `apps/`
+  or `packages/` changed, so slice 3's reviewable source surface is unaffected either way.
+  **Task 17's shape is now fixed: growing in-process backoff, failure count held in the loop,
+  not persisted.** Vercel Cron was the real alternative and lost on exactly that point.
+  `docs/adr/README.md` also gained the ADR-015 row it had been missing since 2026-07-28.
 
 ---
 
 ## Verify it yourself
 
 ```bash
-cd apps/worker && bun test                  # expect 6 pass, 0 fail (~69s — see the flake note above)
+cd apps/worker && bun test                  # expect 6 pass, 0 fail (~8s, after pipelining)
 cd packages/db && bun test                  # expect 2 pass, 0 fail
+bun run test                                # whole repo, serialized — expect 4/4 tasks (~20s)
 bun x turbo run typecheck                   # expect 4/4 workspaces clean
 bun run check-ingest-imports                # expect exit 0, "clean" — apps/web's import path is unchanged
 ```
@@ -887,8 +891,9 @@ with `DATABASE_URL` or `REDIS_URL` unset. It should exit immediately with a Zod 
 error naming the missing variable — not start and fail silently on the first drain cycle.
 That fail-fast behaviour is what `env.ts` exists for.
 
-**If re-running the worker suite after a red `turbo run test`:** re-run `apps/worker`'s suite
-alone before treating a failure as real — see "Two things need a decision at this gate," item 2.
+**Use `bun run test` from the root, not `bun x turbo run test`.** Only the root script passes
+`--concurrency=1`; the bare turbo command still runs the workspaces in parallel and can still
+flake against the shared hosted Redis and Neon branch. See Deferred work item 2.
 
 ---
 
