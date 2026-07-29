@@ -3,7 +3,8 @@
   "version": "0.0.0",
   "private": true,
   "exports": {
-    ".": "./src/event.ts"
+    ".": "./src/event.ts",
+    "./queue": "./src/queue.ts"
   },
   "scripts": {
     "lint": "biome check",

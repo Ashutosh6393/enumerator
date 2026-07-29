@@ -1,0 +1,29 @@
+// Models are added by task 12. This file currently carries only the datasource
+// and generator so the CLI can reach the database.
+//
+// The connection string does NOT live here. Prisma 7 moved it to prisma.config.ts.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model RawEvent {
+  eventId     String   @map("event_id") // browser-generated, ADR-004
+  receivedAt  DateTime @map("received_at") // stamped by the route, ADR-010
+  siteId      String   @map("site_id")
+  visitorHash String   @map("visitor_hash")
+  path        String
+  referrer    String?
+  userAgent   String?  @map("user_agent")
+  country     String?
+  sessionId   String?  @map("session_id") // nullable, filled by ADR-007 later
+
+  @@id([eventId, receivedAt])
+  @@index([siteId, receivedAt])
+  @@map("raw_events")
+}

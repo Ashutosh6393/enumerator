@@ -18,6 +18,14 @@
       // Never cache. Tests here hit a real Redis and, from slice 3, a real
       // Postgres — a cached pass would hide a failure against a service whose
       // state changed since the last run.
+      //
+      // Run these through the root `test` script, which passes
+      // `--concurrency=1`. Three workspaces now test against the same hosted
+      // Neon branch and the same hosted Upstash instance; in parallel they
+      // contend and tests time out against services that are fine, which is
+      // a red suite that proves nothing. Concurrency is a CLI flag, not a
+      // task field, so it cannot be pinned here — `bun x turbo run test`
+      // bypasses it and will flake.
       "cache": false
     },
     "//#check-ingest-imports": {

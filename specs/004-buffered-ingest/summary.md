@@ -615,3 +615,318 @@ hops from the route, not just a direct one. Revert the line afterwards
    `tech-stack.yaml` still lists it under `undecided`. Until that lands, `check-ingest-imports`
    is a tool someone must remember to run by hand — the exact "discipline, not a mechanism"
    gap ADR-005 warns about, not yet closed.
+
+---
+
+# Slice 3 — events reach Postgres
+
+- **Slice:** 3 of 4 (**complete**) · **Branch:** `feat/worker-drain`
+- **Spec:** `design.md` · **ADRs touched:** none new — this slice builds what ADR-004 and
+  ADR-010 already specified (the composite key, the processing-list handoff).
+- **Tasks:** 12, 13, 14, 15 — all `done`
+- **Tests:** 76 → 84 declarations across the slice (`check-test-count.sh` exit 0, nothing
+  dropped). By suite: `apps/worker` **6 pass, 0 fail** (`raw-events.repository.test.ts` ×2,
+  `drain.test.ts` ×4), `packages/db` **2 pass** (`raw-event.test.ts`), `apps/web` (44) and
+  `packages/shared` (29) unaffected. `bun x turbo run typecheck` clean, 4/4 workspaces.
+  `check-ingest-imports` clean. **Test revisions this slice: 2, both in one file — see
+  below, conspicuously.**
+- **Size:** 6 hand-written source files, **~249 lines**, excluding tests, docs, specs, the
+  lockfile and generated/pure-config files — inside the 5–7 file / 500-line limit in
+  `.claude/rules/git.md` with room to spare. The full diff, counting `bun.lock`, the
+  generated migration SQL, every `package.json`/`tsconfig.json`, and `implementation.md`, but
+  excluding only the 3 test files, is **21 files / ~1007 lines** — not what the limit is
+  measured against, but worth seeing before approving. Raw `git diff main...HEAD --stat`:
+  24 files, 1436 insertions, 31 deletions.
+
+---
+
+## TL;DR
+
+**A pageview no longer just sits on a Redis list — a worker now drains it into a real
+`raw_events` row in Postgres, in batches of up to 100, without duplicating a row on replay.**
+That is slice 3's stated acceptance test in `design.md`, and it now passes: the composite
+primary key `(event_id, received_at)` is live, `apps/worker` is a real long-lived process, and
+`drain()` moves entries through Redis's processing list before they land in the database.
+
+Two things a reviewer needs before approving this, both explained in full below: **every test
+in this slice passed the moment it was written**, so the evidence for each one is a reverted
+mutation, not a red-then-green cycle — read "How this was proved" before trusting the green
+suite. And **the queue key moved out of `apps/web` and into `packages/shared`**, which
+touches a file under `apps/web` even though this slice's stated blast radius says it
+shouldn't — that was raised and approved mid-slice, not slipped in.
+
+---
+
+## What changed
+
+| File | Reason |
+|---|---|
+| `packages/db/prisma/schema.prisma` + `prisma/migrations/20260729091742_create_raw_events/` | New. The `RawEvent` model and the first migration. `@@id([eventId, receivedAt])` is the composite key ADR-010 requires — the migration's raw SQL confirms `PRIMARY KEY ("event_id","received_at")`, not `event_id` alone. |
+| `packages/db/prisma.config.ts` | New. Prisma 7 moved connection config out of `schema.prisma` entirely. Migrations run against the **direct** (unpooled) Neon string; `PRISMA_TARGET=test` switches the CLI to a separate Neon test branch so drain tests can truncate `raw_events` without touching dev data. |
+| `packages/db/src/client.ts` | New. `createPrismaClient(connectionString)` — the package's one public entry. Prisma 7 requires a driver adapter (`PrismaPg`); a bare `new PrismaClient()` will not connect. Deliberately **no module-load-time singleton** — slice 1's shared-Redis-client teardown race (see Test revisions) is exactly the failure mode a singleton here would reintroduce. |
+| `apps/worker/package.json`, `tsconfig.json`, `.env.example` | New. The workspace scaffold — `dev` runs `bun run --watch src/index.ts` under `turbo run dev`; `.env.example` names `DATABASE_URL`, `REDIS_URL`, `TEST_DATABASE_URL` with no values. |
+| `apps/worker/src/env.ts` | New. Zod-parses `DATABASE_URL` and `REDIS_URL` at import time, mirroring `apps/web`'s pattern — a missing value kills the process at boot, not mid-drain-cycle. |
+| `apps/worker/src/index.ts` | New. The long-lived entry point: imports `./env` for its boot-time side effect, registers `SIGINT`/`SIGTERM` handlers, and `await`s a promise only the shutdown handler resolves — plain `process.on()` registration does not keep Bun's event loop open by itself (found by testing, see session notes). No drain loop body yet; that is task 15/`drain.ts`. |
+| `apps/worker/src/raw-events.repository.ts` | New. `insertRawEvents(prisma, events)` — raw SQL (the one file this repo permits it in, per `tech-stack.yaml`'s `raw_sql_exception`), because Prisma's `createMany` cannot express `ON CONFLICT (event_id, received_at) DO NOTHING` against a composite key. Every value is bound as a numbered parameter built from row/column position; nothing from the event batch is ever concatenated into the query string. |
+| `apps/worker/src/drain.ts` | New. `drain(redis, prisma, queueKey)` — one cycle: `LMOVE` up to 100 entries onto a companion processing list, re-validate each with `BufferedEventSchema` (the payload crossed a process boundary, so it's an external input again), insert via the repository, then `LREM` only what was inserted. Insert-before-`LREM` is deliberate: it is what makes a mid-cycle death recoverable rather than a silent drop. |
+| `packages/shared/src/queue.ts` (+ re-export from `apps/web/src/server/lib/redis.ts`) | New / modified. `INGEST_QUEUE_KEY` moved here so `apps/web`'s `RPUSH` and `apps/worker`'s `LMOVE` read the same name from one place instead of two constants that could drift silently. `apps/web`'s import path is unchanged — `redis.ts` now re-exports rather than defines. **This is the one file that widens slice 3's stated blast radius into `apps/web`** — see below. |
+
+Supporting, not part of the reviewable surface: `bun.lock` (workspace + dependency entries
+added by `bun install`), `CLAUDE.md` (`workspaces` block regenerated by `bun run docs:sync`),
+`packages/db/.gitignore` (ignores the generated Prisma client directory),
+`specs/004-buffered-ingest/implementation.md` (task states, session notes, the Test revisions
+table).
+
+### How it fits together
+
+`schema.prisma` and the migration define the table; `client.ts` is how any app gets a
+connected Prisma instance without a shared singleton. `env.ts` and `index.ts` make
+`apps/worker` a process that boots safely and stays alive. `raw-events.repository.ts` is the
+only place SQL is written by hand. `drain.ts` is what calls the repository, and `queue.ts` is
+the name both `apps/web` and `apps/worker` now agree on without importing each other.
+
+---
+
+## QA
+
+**What does anyone get that they didn't before?**
+Still nothing visible — no dashboard, no login. What changed is that the pipe now has both
+ends: a pageview that reaches Redis (slices 1–2b) now actually reaches `raw_events` in
+Postgres, with the worker running as a real long-lived process rather than existing only on
+paper.
+
+**What happens when it fails?**
+- **A malformed queue entry** (not JSON, or JSON that fails `BufferedEventSchema`) is dropped
+  and the cycle continues — it does not throw, and it does not stay stuck on the processing
+  list forever. This is disclosed as a real bug found during this slice; see below.
+- **A crash mid-cycle** (after `LMOVE`, before `LREM`) leaves entries on the processing list,
+  recoverable — but nothing yet reads that list back on restart. That is task 16, slice 4, not
+  built here.
+- **Postgres unreachable** — `drain()` does not catch this today. The insert throws, the
+  cycle fails, and there is no retry or backoff. That is task 17, slice 4, deliberately not
+  started (see "Still open" below — it is blocked on a real decision).
+- **Redis unreachable** — same: not handled here, unchanged from slices 1–2b's behaviour.
+
+**Any data migration?**
+**Yes — the first one.** `prisma migrate dev --name create_raw_events` creates `raw_events`
+with the composite primary key and one index (`site_id, received_at`). It ran against both a
+Neon dev branch and a separate Neon test branch (`TEST_DATABASE_URL`). There is no existing
+data to migrate; this is a `CREATE TABLE`, not an `ALTER`.
+
+**Any auth implication?**
+None. The worker holds no user-facing surface and authenticates to Postgres and Redis only
+with connection-string credentials from env.
+
+**Does this touch existing behaviour in `apps/web`?**
+One line, deliberately: `redis.ts` now re-exports `INGEST_QUEUE_KEY` from
+`packages/shared` instead of defining it. No importer in `apps/web` changed, and
+`check-ingest-imports` is still clean. See the scope note below — this was flagged before it
+was made, not discovered after.
+
+**What did we deliberately not do?**
+Everything in slice 4: recovering orphaned processing entries on worker restart (task 16,
+T-20), retrying with growing delay when Postgres is down (task 17, T-22 — blocked on where
+the worker actually runs in production, still `undecided`), and exposing queue depth as a
+health number (task 18, T-24).
+
+---
+
+## How this was proved — every test in tasks 14 and 15 passed on arrival
+
+Neither task had a genuine red step, and that is worth knowing before trusting the green
+suite. In both cases the implementation existed before the test could run at all:
+
+- **Task 14** — the repository and its test were written together in a session that halted
+  waiting for `TEST_DATABASE_URL`. When the human supplied it, the test ran and passed
+  immediately; no code changed in between.
+- **Task 15** — cycle 1's only failure was `Cannot find module './drain'`, which is a broken
+  red (missing file), not a real one. By cycle 2 the implementation was complete and every
+  test passed straight away.
+
+**A test that has never been seen to fail is not evidence**, so each one was instead proved by
+deliberately breaking `drain.ts` and confirming the right test caught it, then reverting:
+
+| Mutation to `drain.ts` | Test that caught it | Failure |
+|---|---|---|
+| `insertRawEvents(prisma, rows.slice(0, 3))` | T-18 | 3 rows, expected 100 |
+| `receivedAt: new Date()` instead of `new Date(event.receivedAt)` | T-19 | **200 rows, expected 100** |
+| `for (;;)` instead of a 100-iteration bound | T-21 | 250 consumed, expected ≤100 |
+| `JSON.parse(raw)` instead of `safeJsonParse(raw)` | malformed-entry test | `SyntaxError` thrown out of `drain` |
+
+**This is a weaker form of evidence than a real red/green cycle, and it should be read as
+such.** A mutation test proves the code *can* fail in the way the test checks for; it does not
+prove the test would have caught every way the code could have been wrong on a first attempt.
+The T-19 mutation is the one that matters most: re-stamping `receivedAt` in the worker turned
+100 events into 200 rows — the exact silent double-counting `design.md` names as the
+highest-consequence detail in the entire spec.
+
+Task 14's two repository tests were proved the same way, against the real behaviours they
+exist for:
+
+| Mutation to `insertRawEvents` | Test that caught it | Failure |
+|---|---|---|
+| Removed `ON CONFLICT (...) DO NOTHING` | replay test | `23505 duplicate key value violates unique constraint "raw_events_pkey"` |
+| Truncated the insert to `events.slice(0, 1)` | batch test | `Expected length: 100 / Received length: 1` |
+
+---
+
+## A real bug was caught by review, not by a test
+
+`drain.ts` called `JSON.parse(raw)` directly while a comment beside it claimed a malformed
+entry could never wedge the cycle. That claim was false: a syntactically invalid entry threw
+*before* the `LREM`, so it stayed on the processing list and would be re-read and re-thrown on
+every later cycle, forever — a permanently stuck queue, silently. No test caught this; it was
+found reading the code against its own comment.
+
+Fixed by wrapping the parse in `safeJsonParse`, which returns `undefined` on a throw instead of
+propagating it, so a syntax failure and a schema failure both fail on the same path (dropped,
+not stuck). **A comment claiming a safety property the code does not have is worse than no
+comment** — it is the thing that makes a reviewer stop checking.
+
+The malformed-entry test itself has **no test ID in `design.md`**, on record and deliberately:
+`design.md`'s own rule is that an untested behaviour does not get built, but task 15's
+description explicitly requires re-validating the payload on process, so the gap is in the
+test table, not in the code. **Worth adding an ID for at this gate**, not before.
+
+---
+
+## Scope was widened once, with approval — the queue key left `apps/web`
+
+`design.md`'s slice 3 blast radius says **"no changes under `apps/web`."** One line broke that:
+`INGEST_QUEUE_KEY` moved from `apps/web/src/server/lib/redis.ts` into
+`packages/shared/src/queue.ts`, and `redis.ts` now re-exports it.
+
+This was raised at the point it was reached, not discovered after the fact. The reasoning: the
+queue key names a Redis list that two separate processes — `apps/web`'s ingest route and
+`apps/worker`'s drain — have to agree on without importing each other's code. A copy of the
+constant in each app can drift silently: the worker's own tests would keep passing against the
+worker's own copy while production ingest wrote to a list nothing was actually draining. No
+importer inside `apps/web` changed path, so `check-ingest-imports` stays clean and nothing in
+the route's import graph widened.
+
+---
+
+## Test revisions — two this slice, both in `drain.test.ts`
+
+Full text is in `implementation.md`'s Test revisions table (dated 2026-07-29, the `drain.test.ts`
+row). Neither weakens an assertion; both are recorded because `.claude/rules/testing.md` treats
+every test revision as needing scrutiny.
+
+1. **Fixture identity and run-scoping changed.** The original fixture used a
+   `t-18-<runId>-` prefix as each event's `eventId`, mirroring the pattern already used in
+   `raw-events.repository.test.ts`. But `drain.ts` calls `BufferedEventSchema.parse()` on the
+   fixture (correctly — the payload has to look like something the route really produced), and
+   `eventId` is `z.string().uuid()`. A prefixed string is not a valid UUID, so the fixture
+   failed schema validation before `drain()` was ever reached. **The coder agent found this and
+   stopped rather than editing the test itself** — correctly, since editing a test is not the
+   coder's to do. Fixed by giving every event a real `crypto.randomUUID()` and moving run
+   scoping onto a unique `siteId` instead (no format constraint beyond "no control
+   characters"), with cleanup and the final row-count query changed to match.
+2. **Test timeout raised from Bun's 5s default to 60s.** `drain()` does one Redis round trip
+   per queued entry — an `LMOVE`, then later an `LREM` — rather than a single batched call,
+   which is roughly 200 round trips to the hosted Upstash instance for a batch of 100.
+   `design.md`'s own note that integration tests cross the internet is the stated reason to
+   raise a *test's* timeout rather than loosen the production `commandTimeout`.
+
+---
+
+## Two things need a decision at this gate
+
+> **Both were fixed after this section was written**, on the human's instruction at the gate.
+> The findings below are kept as the record of what was measured and why, because the
+> diagnosis in item 2 turned out to be partly wrong and that is worth knowing. See
+> **Deferred work** items 1 and 2 for what actually landed: `drain` now costs 3 round trips
+> per cycle instead of ~200 and the worker suite runs in **7s**, and pipelining — not the
+> `--concurrency=1` that was added alongside it — is what removed the flake.
+
+1. **`drain` does one Redis round trip per queued entry.** 100 `LMOVE`s then up to 100
+   `LREM`s — about 200 round trips per cycle of 100 — is why the worker suite takes roughly
+   69 seconds, and it makes the suite genuinely load-sensitive: one run came back **5 pass / 1
+   fail at 504 seconds**, where the identical code ran **6 pass / 0 fail at 69 seconds** minutes
+   later on the same machine. **`redis.pipeline()` would send the same commands in one round
+   trip with the same per-command atomicity that made `LMOVE` the right primitive in the first
+   place** — a small, semantics-preserving fix. Not done here because `design.md` does not ask
+   for it, and this slice was already at the gate.
+2. **`turbo run test` across the whole repo is intermittently red.** `apps/worker`,
+   `packages/db`, and `apps/web` now all run database and Redis tests in parallel against the
+   same hosted Neon branch and the same hosted Upstash instance. Each workspace's suite passes
+   **alone**, every time. Together, one run timed out a `packages/db` test at 5021ms against a
+   5s default; a separate run timed out that test **and** failed a `web` Redis test with
+   `ETIMEDOUT`. This slice made it worse, not better, by adding a third workspace of real
+   database/Redis tests into the same parallel run. **A red `turbo run test` needs the failing
+   workspace re-run alone before it's believed** — otherwise a real regression and ordinary
+   network contention look identical.
+
+---
+
+## Still open from earlier slices, unchanged by this one
+
+- **There is no CI in this repo.** No `.github/workflows`, `CI/CD provider` still `undecided`
+  in `tech-stack.yaml`. The import checker from slice 2b works and fails correctly when run by
+  hand, but nothing runs it on a pull request, so the ADR-005 tripwire does not block a merge.
+- **Where the worker runs in production is still `undecided`** in `tech-stack.yaml` — the last
+  entry there. This slice deliberately builds the persistent-loop shape either way (task 15's
+  `drain()` is identical regardless), but **task 17 (slice 4, retry with growing delay) must
+  not start until this is settled**: a persistent loop wants in-process backoff; a
+  cron-invoked drain wants the schedule itself to be the retry, and "growing delay" has
+  nowhere to persist a failure count in that shape.
+
+---
+
+## Verify it yourself
+
+```bash
+cd apps/worker && bun test                  # expect 6 pass, 0 fail (~69s — see the flake note above)
+cd packages/db && bun test                  # expect 2 pass, 0 fail
+bun x turbo run typecheck                   # expect 4/4 workspaces clean
+bun run check-ingest-imports                # expect exit 0, "clean" — apps/web's import path is unchanged
+```
+
+**Failure case to check by hand:** run `cd apps/worker && bun run src/index.ts` from a shell
+with `DATABASE_URL` or `REDIS_URL` unset. It should exit immediately with a Zod validation
+error naming the missing variable — not start and fail silently on the first drain cycle.
+That fail-fast behaviour is what `env.ts` exists for.
+
+**If re-running the worker suite after a red `turbo run test`:** re-run `apps/worker`'s suite
+alone before treating a failure as real — see "Two things need a decision at this gate," item 2.
+
+---
+
+## Documentation updated
+
+- [x] `specs/004-buffered-ingest/implementation.md` — tasks 12–15 marked `done` with commit
+      hashes, slice 3 marked complete and at the human gate, session notes and the two test
+      revisions appended. Shipped in the same commits as the code.
+- [ ] `specs/004-buffered-ingest/design.md` — not touched. The malformed-entry test has no
+      test ID there, on record above — worth adding one at this gate, not done in this slice.
+- [ ] `docs/adr/` — no new or superseded ADR. Slice 3 builds what ADR-004 and ADR-010 already
+      specify; nothing here changed a decision.
+
+---
+
+## Deferred work (this slice)
+
+1. ~~**`redis.pipeline()` for `drain`'s per-entry round trips.**~~ **Done** — the human asked
+   for it at the gate rather than deferring it. `drain` now costs 3 round trips per cycle
+   (`LLEN`, one pipelined batch of `LMOVE`, one pipelined batch of `LREM`) instead of ~200.
+   The worker suite went from ~69s to **7s**. Semantics are unchanged: a pipeline batches
+   delivery without merging commands, so each `LMOVE` is still atomic server-side, which is
+   the property that made `LMOVE` the right primitive over `LPOP` + `RPUSH`.
+2. ~~**The whole-repo `turbo run test` flake.**~~ **Done**, and the diagnosis was wrong in an
+   instructive way. The root `test` script now passes `--concurrency=1`, but **that is not
+   what fixed it — the pipelining was.** With `drain` holding ~200 round trips open against
+   Upstash for ~60s, it overlapped everything else; at 7s the contention window mostly
+   disappears. Measured after pipelining: 3/3 green serialized (~19s) *and* 3/3 green
+   parallel (~10s). Serialization was kept anyway, deliberately, because the cause is
+   structural rather than fixed: slice 4's **T-22 deliberately makes Postgres unreachable**,
+   which is exactly the test that will disturb a parallel neighbour. It costs ~9s of wall
+   time. Note the flag cannot be pinned in `turbo.json` — concurrency is CLI-only, so
+   `bun x turbo run test` still runs parallel and can still flake.
+3. **A test ID for the malformed-entry behaviour.** `design.md`'s test table has no row for
+   "a malformed queue entry is dropped without wedging the cycle," even though task 15's
+   description requires it and a test now covers it. Add T-2x (or fold into an existing ID) at
+   the gate.
+4. **The `pg-connection-string` `sslmode=require` deprecation warning**, noted during task 12
+   and unchanged since: it now prints on every worker and `packages/db` test run too, since
+   both connect through the same style of connection string. Noise, not a failure — lives in
+   the connection string, not the code.

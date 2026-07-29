@@ -48,7 +48,9 @@ Do **not** read these upfront. Read the one that matches what you are about to d
 ```
 apps/
   web/
+  worker/
 packages/
+  db/
   shared/
   typescript-config/
 ```

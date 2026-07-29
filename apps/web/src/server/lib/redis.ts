@@ -42,5 +42,7 @@ if (process.env.NODE_ENV !== "production") {
   globalForRedis.redis = redis;
 }
 
-/** Key namespace is `<app>:<domain>:<id>` — tech-stack.yaml → cache_kv_pubsub. */
-export const INGEST_QUEUE_KEY = "enumerator:ingest:queue";
+// Re-exported so existing importers in this app keep their import path. The
+// name itself is owned by `packages/shared` — apps/worker drains the same list
+// and the two must never drift apart.
+export { INGEST_QUEUE_KEY } from "@enumerator/shared/queue";
