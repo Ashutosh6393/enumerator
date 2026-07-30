@@ -935,3 +935,262 @@ flake against the shared hosted Redis and Neon branch. See Deferred work item 2.
    and unchanged since: it now prints on every worker and `packages/db` test run too, since
    both connect through the same style of connection string. Noise, not a failure — lives in
    the connection string, not the code.
+
+---
+
+# Slice 4 — the pipe survives a crash
+
+- **Slice:** 4 of 4 (**complete**) · **Branch:** `feat/worker-resilience`
+- **Spec:** `design.md` · **ADRs touched:** none new — this slice builds task 17 to the shape
+  ADR-016 already fixed (growing in-process backoff, no persisted failure count).
+- **Tasks:** 16, 17, 18 — all `done`
+- **Tests:** 84 → 91 declarations (`check-test-count.sh` exit 0, nothing dropped). Whole-repo
+  `bun run test` 4/4 tasks green; `bun x turbo run typecheck` 4/4 workspaces clean;
+  `bun run check-ingest-imports` clean (this slice never touches the route). `docs:check` in
+  sync. **Test revisions this slice: none.**
+- **Size:** 4 non-test source files, **140 lines added / 18 deleted** —
+  `apps/worker/src/drain.ts` (modified), `apps/worker/src/index.ts` (modified),
+  `apps/worker/src/retry-delay.ts` (new), `apps/worker/src/health.ts` (new). Inside the 5–7
+  file / 500-line limit in `.claude/rules/git.md`, with the test files (+294 lines across 3
+  files) excluded from that count as usual.
+
+---
+
+## TL;DR
+
+**Kill the worker mid-batch and every event still lands in Postgres exactly once, and the
+queue's backlog is now a number you can read instead of a guess.** That is slice 4's stated
+acceptance test in `design.md`. `recoverProcessing()` moves anything stranded on the
+processing list back onto the queue at boot, the drain loop backs off 1s→60s instead of
+hammering a down Postgres every second, and `queueDepth()` reads the queue list's length,
+logged every 30th cycle.
+
+Two things a reviewer needs before approving, both below in full: **`index.ts` carries none
+of this slice's test IDs**, so two real defects in it were caught only by a second reader, not
+by the green suite — and **the acceptance test was never run as a literal `kill -9`**, because
+Windows cannot deliver a signal to another process the way the design assumes.
+
+---
+
+## What changed
+
+| File | Reason |
+|---|---|
+| `apps/worker/src/drain.ts` | `recoverProcessing(redis, queueKey)` — LMOVEs everything on the `:processing` list back onto the queue's near end, oldest-first, so a worker restarting after a crash re-offers stranded entries to the next drain cycle. Replay is safe for the same reason a normal replay is (T-19): the queue payload still carries the original `receivedAt`, so a recovered entry's composite key is unchanged and the conflict-ignore insert drops the duplicate rather than double-counting it. |
+| `apps/worker/src/retry-delay.ts` | New. `retryDelayMs(consecutiveFailures)` — 1s doubling, capped at 60s. The failure count is deliberately **not** persisted; ADR-016 rejected the Vercel Cron shape specifically because that would force the count into Redis or Postgres, giving the worker state it doesn't otherwise need. |
+| `apps/worker/src/health.ts` | New. `queueDepth(redis, queueKey)` — one `LLEN` on the queue list only, not the queue plus the processing list. |
+| `apps/worker/src/index.ts` | Modified twice this slice, once per task. Task 16 wires `recoverProcessing()` and `drain()` into the boot sequence at all — task 15 built `drain()` but never called it, so the worker previously booted, handled signals, and drained nothing. Task 17 wraps the drain call in try/catch, tracks `consecutiveFailures` in a loop-local variable, and waits `retryDelayMs(consecutiveFailures)` instead of the fixed poll interval after a failure. Task 18 logs `queueDepth()` every 30th successful cycle. |
+
+Supporting, not part of the reviewable surface: `apps/worker/src/drain.test.ts` (+187, the
+T-20 and T-22 tests), `apps/worker/src/health.test.ts` (new, 66 lines),
+`apps/worker/src/retry-delay.test.ts` (new, 42 lines), `specs/004-buffered-ingest/
+implementation.md` (task rows, session reasoning — see "Documentation updated" below for
+what it does **not** yet reflect).
+
+### How it fits together
+
+`retry-delay.ts` is a pure function the loop in `index.ts` calls on a caught failure.
+`health.ts` is a pure Redis read the loop calls on a timer. `drain.ts`'s new export,
+`recoverProcessing`, runs once before the loop starts. None of the three know about each
+other — `index.ts` is what wires all three into the one long-lived process.
+
+---
+
+## QA
+
+**Is the acceptance criterion in `design.md` actually met?**
+
+`design.md`: *"kill the worker mid-batch, restart it, and every event lands exactly once.
+Queue depth is readable as a number."* Two different things, tested to two different
+standards:
+
+- **Exactly-once across a crash — covered by T-20**, but not by literally killing a process.
+  The test seeds the crash state directly against Redis and Postgres: it RPUSHes straight onto
+  the `:processing` list (as if an earlier `LMOVE` had already run) and pre-inserts 4 of the
+  10 events into `raw_events` (as if that batch's insert had already succeeded before the
+  simulated crash). A `recoverProcessing()` that duplicated every recovered entry — not just
+  the never-inserted ones — would fail this test; a version that only ever left never-inserted
+  entries behind would not have caught that. **This is a strong test of the property, run
+  against a fixture rather than a real killed process.**
+- **Depth readable — covered by T-24 at the function level only.** `health.test.ts` proves
+  `queueDepth()` returns the right number. **Nothing tests that the running worker actually
+  logs it** — there is no test on `index.ts` at all, covered below.
+- **A literal `kill -9` mid-batch was never performed on this branch.** Task 13's session
+  notes (slice 3) already established that Windows cannot deliver SIGTERM the way a handler
+  can see it, and SIGINT only reaches a handler through a real console Ctrl+C, not a signal
+  sent to another process. That limitation is unchanged here. The graceful-shutdown and
+  recovery path this slice depends on for a *real* crash still needs confirming by actually
+  killing the process on the Fly Machine it will run on (ADR-016) — this branch proves the
+  recovery logic against a simulated crash state, not the OS-level kill.
+
+**What happens when it fails?**
+
+- **A malformed queue entry** — unchanged from slice 3; still dropped, not stuck (the
+  `safeJsonParse` fix from task 15).
+- **A crash mid-cycle** — now recoverable at the next boot: `recoverProcessing()` moves
+  everything on the processing list back to the queue before the loop starts, once.
+- **Postgres unreachable** — `drain()` throws, `index.ts` catches it, logs the message (never
+  the error object — a Prisma connection error can carry a connection string, same rule as
+  the ingest route in slice 1), and waits `retryDelayMs(consecutiveFailures)` before the next
+  attempt instead of retrying at the normal 1s poll interval. Entries stay on the processing
+  list, recoverable, until a cycle succeeds.
+- **Redis unreachable** — unchanged; still not handled anywhere in this pipe.
+
+**Any data migration?**
+
+None. No schema change this slice.
+
+**Any auth implication?**
+
+None. Nothing here touches a request path or a credential.
+
+**Does this touch existing behaviour?**
+
+`drain()`'s existing export is unchanged — this slice only adds a new export
+(`recoverProcessing`) alongside it. The loop in `index.ts` changes shape (try/catch, variable
+delay, periodic depth log) but its externally visible behaviour — drain, sleep, repeat until
+shutdown — is the same.
+
+---
+
+## Every test was proved by mutation, not by observing green
+
+All six new tests (2 in `health.test.ts`, 3 in `retry-delay.test.ts`, and the T-20 recovery
+test in `drain.test.ts` — T-22 is discussed separately below) passed the moment they were
+written. That is not evidence on its own; each was proved instead by breaking `drain.ts` or
+`retry-delay.ts` and confirming the right test caught it, then reverting:
+
+| Mutation | Test that caught it | Failure |
+|---|---|---|
+| `recoverProcessing` returns 0 without moving anything | T-20 | expected 10 recovered, got 0 |
+| `recoverProcessing` duplicates instead of moving (LPUSH a copy, leave the original) | T-20 | processing list not empty: expected 0, got 10 |
+| Drop the `Math.min` ceiling from `retryDelayMs` | T-22 unit | delay `5.36e+303` ms against a 60000 bound |
+| `retryDelayMs` returns a constant `1000` | T-22 unit | strict growth failed: expected > 1000, got 1000 |
+| `queueDepth` sums queue + processing | T-24 | expected 3, got 5 |
+| `queueDepth` returns a constant `0` | T-24 | expected 3, got 0 |
+
+The `queueDepth` → `0` mutation is worth a sentence on its own: a health number stuck at zero
+looks identical to a healthy, empty queue, which is exactly the failure mode this number
+exists to catch — the mutation that most needed catching is also the one closest to a real
+bug that would ship silently.
+
+---
+
+## Two defects caught by review, not by any test
+
+`index.ts` has no test IDs against it, so reading it was the only gate for anything wired
+into the entry point. Both were in the first version and were fixed before commit:
+
+1. **The loop spun.** The first version called `drain()` with no pacing on an idle queue, so
+   it issued `LLEN` as fast as the event loop turned — against a **hosted Upstash instance
+   billed per command**. Fixed by keeping the existing idle-sleep pacing and only varying its
+   length on failure.
+2. **Shutdown abandoned an in-flight cycle.** An early version raced `drain()` itself against
+   the shutdown promise, so a cycle could be dropped mid-insert with the clients closed
+   underneath it — recoverable by task 16's own `recoverProcessing()`, but it made the
+   graceful shutdown pointless, since the whole point of handling the signal is to finish the
+   cycle already in hand. Fixed by keeping the race on the *idle sleep* only, never on
+   `drain()` itself.
+
+A third was caught the same way in task 18: the first cut of the depth log only printed on
+change, which goes silent for a queue holding steady at a non-zero depth — the same failure
+as a depth hardcoded to `0`, reached a different way, and it looks healthy by omission. Fixed
+by logging unconditionally every 30th cycle instead.
+
+**Worth naming the pattern directly: three of the four defects found in this slice were in
+the one file with no test coverage, and all three were found by a second reader, not the
+author.** That is not a coincidence a reviewer should read past — it is the argument for
+treating `index.ts` as needing more scrutiny per line than the tested modules, not less.
+
+---
+
+## Scope was widened twice this slice, both raised before the work started
+
+`design.md`'s stated blast radius for slice 4 is `drain.ts` and `health.ts` only.
+
+- **`index.ts` was modified, with the human's approval before any code was written.** Task 15
+  (slice 3) built `drain()` but never called it from the entry point — the worker booted,
+  registered signal handlers, and sat idle forever. Tasks 16 and 17 have nowhere to run
+  without wiring it in.
+- **`retry-delay.ts` was added as a fourth file.** The coder's first instinct was to put
+  `retryDelayMs` inside `drain.ts`; it went in its own module instead because the test agent
+  had already written `retry-delay.test.ts` (`code-style.md`'s colocation rule), and because
+  `drain.ts`'s exports are all draining concerns while a backoff curve is a different one.
+  Slice 4 is 4 non-test files as a result, still inside the 5–7 file limit.
+
+---
+
+## Verify it yourself
+
+```bash
+cd apps/worker && bun test          # expect 13 pass, 0 fail in the new/changed files
+bun run test                        # whole repo, serialised — expect 4/4 tasks green
+bun x turbo run typecheck           # expect 4/4 workspaces clean
+bun run check-ingest-imports        # expect exit 0, "clean" — this slice never touches the route
+```
+
+**Failure case to check by hand:** with the worker running against a `DATABASE_URL` pointed
+at an unreachable host (e.g. a port nothing listens on), watch the log. It should print
+`worker drain cycle failed (N in a row): <message> — retrying in <ms>ms` with `<ms>` roughly
+doubling each time up to 60000, never the raw error object, and never a connection string.
+
+**What a real crash-and-restart test would need, and why this doesn't do it:** stopping the
+process with `Ctrl+C` on Windows exercises the SIGINT handler and the recovery path together,
+but not a true mid-batch kill — that requires either WSL/a Linux box, or deploying to the
+real Fly Machine and testing there, per the note already on record from task 13.
+
+---
+
+## Documentation updated
+
+- [x] `specs/004-buffered-ingest/implementation.md` — tasks 16–18 marked `done` with commit
+      hashes; session reasoning for the blast-radius widening, the two `index.ts` defects, the
+      queue-list-only decision, and the two rejected logging shapes all appended. Shipped in
+      the same commits as the code.
+- [ ] **`implementation.md`'s own bookkeeping was not updated, and this is worth flagging
+      before approving.** The "Current task" line at the top of the file still reads "Slice 4
+      (tasks 16–18) is next", and the PR slices table still lists slice 4 as `2` files /
+      `pending` / no PR — both now stale, since all three tasks are `done` in the table just
+      below them. Slice 3's own summary flagged the identical gap (a merge has no commit of
+      its own to carry the update) and it recurred here. Not fixed in this document, since
+      this document is `summary.md` only — worth a one-line fix in `implementation.md` at the
+      same time this PR is raised.
+- [ ] `specs/004-buffered-ingest/design.md` — not touched. Nothing in it went stale as a
+      result of tasks 16–18.
+- [ ] `docs/adr/` — no new or superseded ADR. This slice builds what ADR-016 already decided.
+
+---
+
+## Deferred work
+
+1. **`drain()` and `queueDepth()` both `LLEN` the same key.** Not collapsed: doing so would
+   make `drain()` return a count it has no other reason to return, coupling a drain cycle to
+   a health concern. The cost of leaving them separate is about one extra Redis command per
+   30 seconds, not per second.
+2. **The first depth line appears at roughly 30 seconds, not at boot.** The cycle counter
+   increments before the modulo check, so a worker starting into an existing backlog stays
+   quiet for the first half-minute. A one-line reorder would fix it; the boot sequence already
+   logs the recovered-entry count separately, so boot itself is not silent.
+3. **Queue depth counts the queue list only.** A depth of `0` while entries sit stranded on
+   the processing list is the design, pinned by `health.test.ts`. If the number this exposes
+   is ever meant to answer "how far behind is the worker", rather than "how many events are
+   waiting to start", that is a different number and a different test — not an extension of
+   this one.
+4. **`expect(promise).rejects.toThrow()` hangs indefinitely under this bun version against a
+   real Prisma driver-adapter connection failure.** Reproduced in isolation outside the suite;
+   T-22 uses a plain `try/catch` instead, verified to resolve in under a second on the
+   identical rejection. This is the second `.rejects`-versus-Prisma trap recorded against this
+   spec — task 12's session notes (slice 3) already flag that `.rejects` does not work on
+   Prisma calls at all; this is a related but distinct failure mode (a hang, not a
+   non-recognition) worth keeping on record for whoever next writes a Prisma-failure test here.
+5. **No `fly.toml` or `Dockerfile` exists anywhere in this spec.** Deploy configuration lands
+   with whichever slice actually deploys the worker — not this one. When it is written:
+   `kill_timeout` needs raising above Fly's 5-second default (task 16's insert-before-`LREM`
+   ordering means a killed cycle is recoverable, but a timeout that's too tight for an
+   in-flight batch to finish still loses the graceful-shutdown benefit), and the entrypoint
+   must be PID 1 or `exec` into the worker process, or neither SIGINT nor SIGTERM ever reaches
+   the handlers this slice depends on.
+6. **There is still no CI in this repo**, carried forward unresolved from slice 2b.
+   `check-ingest-imports` exists, works, and is clean against this diff, but nothing invokes
+   it — or anything else — on a pull request, so ADR-005's tripwire still cannot block a
+   merge. This slice does not touch that gap either way.

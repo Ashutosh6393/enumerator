@@ -122,3 +122,35 @@ export async function drain(
   }
   throwFirstError(await removals.exec());
 }
+
+// Runs once at worker boot, before the first drain() cycle. A prior process
+// can die between LMOVE and LREM (see the insert-before-LREM note above),
+// leaving entries stranded on the processing list forever unless something
+// puts them back on the queue. Re-inserting an already-persisted entry is
+// safe here for the same reason drain()'s replay (T-19) is safe: the queue
+// payload carries the route-stamped `receivedAt`, so a recovered entry has
+// the identical (event_id, received_at) key and insertRawEvents' conflict-
+// ignore drops the duplicate rather than double-counting it.
+//
+// LMOVE ... RIGHT LEFT (processing's right end onto the queue's left end)
+// rather than a single RPOPLPUSH/RPUSH loop in the other direction: drain()
+// reads the queue from the left, so entries must be re-queued in their
+// original arrival order, not reversed. Moving the processing list's right
+// end onto the queue's left end, oldest-first, preserves that order.
+export async function recoverProcessing(redis: Redis, queueKey: string): Promise<number> {
+  const processingKey = `${queueKey}:processing`;
+
+  const processingDepth = await redis.llen(processingKey);
+  if (processingDepth === 0) {
+    return 0;
+  }
+
+  const moves = redis.pipeline();
+  for (let i = 0; i < processingDepth; i++) {
+    moves.lmove(processingKey, queueKey, "RIGHT", "LEFT");
+  }
+  const moved = await moves.exec();
+  throwFirstError(moved);
+
+  return (moved ?? []).filter(([, value]) => value !== null).length;
+}
