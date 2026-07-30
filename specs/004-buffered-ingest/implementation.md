@@ -56,7 +56,7 @@ In dependency order. Each task must be independently testable and map to test ID
 | 15 | `apps/worker/src/drain.ts`: LMOVE ≤100 to processing, insert, LREM. Re-validate the payload on process | 14 | T-18, T-19, T-21 | 3 | `done` | 1/3 | this commit |
 | 16 | Recover orphaned processing entries on worker start | 15 | T-20 | 4 | `done` | 1/3 | this commit |
 | 17 | Retry with **growing in-process** delay when Postgres is unreachable; leave entries recoverable (ADR-016) | 15 | T-22 | 4 | `done` | 1/3 | this commit |
-| 18 | `apps/worker/src/health.ts`: expose and log queue depth | 15 | T-24 | 4 | `pending` | 0/3 | — |
+| 18 | `apps/worker/src/health.ts`: expose and log queue depth | 15 | T-24 | 4 | `done` | 1/3 | this commit |
 
 **Task 16 widened slice 4's stated blast radius.** Slice 4 names only `drain.ts` and
 `health.ts`, but task 15 built `drain()` without ever wiring it into `index.ts` — the worker
@@ -95,6 +95,33 @@ another agent" — and the coordinator corrected the row. The repoint needed no 
 entry and no separate commit, because the file was still untracked: revising a test that never
 landed is finishing a RED, not rewriting a committed assertion. **Check `git status` before
 reaching for the revision process.**
+
+**Task 18 counts the queue list only, deliberately — not queue plus processing.** T-24 says
+"N entries queued → depth is N", and `health.test.ts` pins the narrow reading on purpose: it
+puts 3 entries on the queue and 2 on the processing list and expects `3`. So a depth of 0 while
+entries sit stranded mid-flight is **the design, not a bug**. If the number is ever meant to
+answer "how far behind is the worker" rather than "how many events are waiting to start", that
+is a different number and a different test. **Raised for the gate; the narrow reading was taken
+as the default rather than guessed at.**
+
+**Task 18's logging went through two rejected shapes, and the reason is worth keeping.** Logging
+the depth every cycle buries task 17's failure lines under a repeated `0` at 1s intervals.
+Logging it *only on change* fixes the noise and breaks the signal: a queue holding steady at a
+non-zero depth never changes, so the log goes silent while the worker is badly behind — the same
+failure as a depth hardcoded to `0`, reached a different way, and it looks healthy by omission.
+**Unconditional every 30th cycle** is what shipped. The test agent flagged the change-only
+version independently, which is the argument for having something other than the author read a
+file that no test covers.
+
+**Two things left undone on purpose, both for the gate:**
+
+- **`drain()` and `queueDepth()` both `LLEN` the same key.** Collapsing them means `drain()`
+  returning a count it has no other reason to return, coupling a drain to a health concern to
+  save one cheap command. The depth read now sits inside the every-30th-cycle branch, so the
+  cost is ~1 extra command per 30s, not per second.
+- **The first depth line appears at ~30s, not at boot**, because the cycle counter increments
+  before the modulo. A worker starting into a backlog is quiet for half a minute. One-line
+  reorder if that matters; the boot already logs the recovered count.
 
 **Task 5 is done.** It cost one attempt per cycle and never came near the budget. What it did
 cost was the red step: see the slice 1 session note.

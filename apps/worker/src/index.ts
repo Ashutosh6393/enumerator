@@ -6,6 +6,7 @@ import { drain, recoverProcessing } from "./drain";
 // malformed value kills the process here rather than partway through a drain
 // cycle.
 import { env } from "./env";
+import { queueDepth } from "./health";
 import { retryDelayMs } from "./retry-delay";
 
 /**
@@ -66,11 +67,26 @@ console.log(`worker recovered ${recoveredCount} entries from a prior processing 
 // list stay there — recoverProcessing() only runs once, at boot, so a still-
 // failing cycle never re-queues them mid-outage.
 let consecutiveFailures = 0;
+// ponytail: this is a log line, not a metric — logging every cycle would
+// bury the failure lines task 17 added under a repeated depth on an idle
+// queue, but logging only on change goes silent for a queue holding steady
+// at a non-zero depth, which looks healthy by omission. Unconditional every
+// Nth cycle instead: at the 1s poll interval that's ~30s, quiet enough not
+// to drown failures, and a real backlog still shows up within half a
+// minute. Upgrade to a real destination once observability is decided
+// (design.md "Out of scope").
+const DEPTH_LOG_EVERY_N_CYCLES = 30;
+let cycleCount = 0;
 while (!shuttingDown) {
   let delayMs = POLL_INTERVAL_MS;
   try {
     await drain(redis, prisma, INGEST_QUEUE_KEY);
     consecutiveFailures = 0;
+    cycleCount++;
+    if (cycleCount % DEPTH_LOG_EVERY_N_CYCLES === 0) {
+      const depth = await queueDepth(redis, INGEST_QUEUE_KEY);
+      console.log(`worker queue depth: ${depth}`);
+    }
   } catch (error) {
     consecutiveFailures++;
     delayMs = retryDelayMs(consecutiveFailures);
