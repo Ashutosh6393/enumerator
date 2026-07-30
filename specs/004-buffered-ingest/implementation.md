@@ -5,17 +5,22 @@ reads this file first and picks up from it.
 
 Update it after every task. Never batch updates.
 
-- **Status:** in-progress
+- **Status:** complete — all 18 tasks `done`, all five slices merged
 - **Branch:** `feat/worker-resilience` for slice 4 (earlier slices each had their own `feat/*`
   branch; the single `feat/buffered-ingest` branch named in this spec's `CLAUDE.md` was never
   how this feature was actually shipped)
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** **none — every task in this spec is `done`.** Slices 1, 2, 2b, 3 and 3b are
-  **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8), [#9](https://github.com/Ashutosh6393/enumerator/pull/9), [#10](https://github.com/Ashutosh6393/enumerator/pull/10)).
-  **Slice 4 (tasks 16, 17, 18) is complete and at the human gate, not yet merged** — three
-  commits on `feat/worker-resilience`, no PR raised yet. Read `summary.md`'s slice 4 section
-  first. **Nothing is blocked.** **Use `bun run test` from the root, not `bun x turbo run test`**
-  — only the root script serialises the workspaces.
+- **Current task:** **none. This spec is finished and fully merged** — slices 1, 2, 2b, 3, 3b and
+  4 ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8), [#9](https://github.com/Ashutosh6393/enumerator/pull/9), [#10](https://github.com/Ashutosh6393/enumerator/pull/10), [#11](https://github.com/Ashutosh6393/enumerator/pull/11)),
+  all 18 tasks `done`. **Do not start a new slice here — there are none left.** The next work is
+  build step 2 (ADR-007), which needs its own spec.
+- **Before this serves real traffic, three things are still outstanding and none of them are in
+  this spec:** there is **no CI**, so the ADR-005 import tripwire does not block a merge; there
+  is **no deploy config** (`fly.toml`, `Dockerfile`); and the worker's **graceful shutdown has
+  never been verified on a real host** — Windows cannot deliver the signal. See `summary.md`'s
+  Deferred work.
+- **Use `bun run test` from the root, not `bun x turbo run test`** — only the root script
+  serialises the workspaces.
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -198,7 +203,7 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 | 2b | Tasks 11, 11b — import graph CI check, stacked on slice 2 | 3 | `merged` | [#8](https://github.com/Ashutosh6393/enumerator/pull/8) |
 | 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `merged` | [#9](https://github.com/Ashutosh6393/enumerator/pull/9) |
 | 3b | ADR-016 — where the worker runs, docs only, stacked on slice 3 | 0 source | `merged` | [#10](https://github.com/Ashutosh6393/enumerator/pull/10) |
-| 4 | Tasks 16–18 — crash recovery, retry, queue depth | 4 | `at the human gate` | — |
+| 4 | Tasks 16–18 — crash recovery, retry, queue depth | 4 | `merged` | [#11](https://github.com/Ashutosh6393/enumerator/pull/11) |
 
 **Slice 1 ships a public unauthenticated endpoint with no rate limit.** It must not be
 deployed anywhere reachable until slice 2 lands. See the risk table in `design.md` — the
