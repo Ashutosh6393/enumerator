@@ -6,9 +6,16 @@ reads this file first and picks up from it.
 Update it after every task. Never batch updates.
 
 - **Status:** in-progress
-- **Branch:** `feat/buffered-ingest`
+- **Branch:** `feat/worker-resilience` for slice 4 (earlier slices each had their own `feat/*`
+  branch; the single `feat/buffered-ingest` branch named in this spec's `CLAUDE.md` was never
+  how this feature was actually shipped)
 - **Spec:** `design.md` · **ADR:** `docs/adr/004-buffered-ingest-via-redis.md`
-- **Current task:** slices 1, 2 and 2b are **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8)). **Slice 3 is merged too** ([#9](https://github.com/Ashutosh6393/enumerator/pull/9)) — tasks 12, 13, 14 and 15 are all done. **Slice 4 (tasks 16–18) is next and nothing gates it any more:** where the worker runs in production was settled on 2026-07-30 as a persistent Fly Machine ([ADR-016](../../docs/adr/016-fly-machines-for-the-worker.md)), which fixes task 17's shape as growing in-process backoff. **Nothing is blocked.** **Use `bun run test` from the root, not `bun x turbo run test`** — only the root script serialises the workspaces.
+- **Current task:** **none — every task in this spec is `done`.** Slices 1, 2, 2b, 3 and 3b are
+  **merged** ([#3](https://github.com/Ashutosh6393/enumerator/pull/3), [#7](https://github.com/Ashutosh6393/enumerator/pull/7), [#8](https://github.com/Ashutosh6393/enumerator/pull/8), [#9](https://github.com/Ashutosh6393/enumerator/pull/9), [#10](https://github.com/Ashutosh6393/enumerator/pull/10)).
+  **Slice 4 (tasks 16, 17, 18) is complete and at the human gate, not yet merged** — three
+  commits on `feat/worker-resilience`, no PR raised yet. Read `summary.md`'s slice 4 section
+  first. **Nothing is blocked.** **Use `bun run test` from the root, not `bun x turbo run test`**
+  — only the root script serialises the workspaces.
 
 > `design.md` is `approved` and all five open questions are resolved. The loop may begin.
 
@@ -191,7 +198,7 @@ Max 5–7 files (excluding tests) and 500 lines per slice.
 | 2b | Tasks 11, 11b — import graph CI check, stacked on slice 2 | 3 | `merged` | [#8](https://github.com/Ashutosh6393/enumerator/pull/8) |
 | 3 | Tasks 12–15 — Prisma, worker, bulk insert, drain | 6 | `merged` | [#9](https://github.com/Ashutosh6393/enumerator/pull/9) |
 | 3b | ADR-016 — where the worker runs, docs only, stacked on slice 3 | 0 source | `merged` | [#10](https://github.com/Ashutosh6393/enumerator/pull/10) |
-| 4 | Tasks 16–18 — crash recovery, retry, queue depth | 2 | `pending` | — |
+| 4 | Tasks 16–18 — crash recovery, retry, queue depth | 4 | `at the human gate` | — |
 
 **Slice 1 ships a public unauthenticated endpoint with no rate limit.** It must not be
 deployed anywhere reachable until slice 2 lands. See the risk table in `design.md` — the
@@ -299,6 +306,33 @@ A revision on a task that was failing gets extra scrutiny from the human reviewe
 ## Session notes
 
 Newest first. Keep entries short — this is a handoff, not a diary.
+
+### 2026-07-30 — slice 4 complete, at the human gate
+
+- **Done: tasks 16, 17, 18**, one attempt each. `4975672`, `9df2f21`, `ea9ad6d` on
+  `feat/worker-resilience`, based on `origin/main`. **Every task in this spec is now `done`.**
+- **State:** 91 test declarations (was 84). Whole-repo `bun run test` 4/4, `turbo run typecheck`
+  4/4, `docs:check` in sync, `check-test-count.sh` clean. **No test revisions this slice.**
+- **4 non-test source files, 140 insertions / 18 deletions** — inside the 5–7 file / 500-line
+  limit. Two of those files were not in slice 4's stated blast radius; both widenings were
+  raised, not assumed. See the task notes above.
+- **All six new tests passed on arrival, so all six were proved by mutation and reverted.**
+  This is now the fourth consecutive slice where the red step was structurally unavailable —
+  new module, new export, `Cannot find module`. Worth accepting as the norm for this spec
+  rather than re-discovering it each time: **when the seam does not exist yet, plan for a
+  mutation instead of a red.**
+- **Three of this slice's four defects were in `index.ts`, the one file with no test IDs
+  against it, and a second reader found all three** (a spin loop against per-command-billed
+  Upstash, a shutdown that abandoned an in-flight cycle, and depth logging that went silent on
+  a steady backlog). The author's own verification passed in every case. That is the argument
+  for reading the untested file rather than trusting its test count.
+- **The graceful shutdown path is still unverified on a real host.** Windows cannot deliver
+  SIGTERM/SIGINT to another process in a way a handler observes (task 13's notes), so the
+  handlers are exercised only by an in-process `emit`. Confirm on the Fly Machine.
+- **`implementation.md`'s own header and PR slices table were stale when the summary was
+  written** — they still said slice 4 was `pending` while the task rows said `done`. Caught by
+  the summary-writer, not by any check. Same failure the note under **Blocked** already
+  records: bookkeeping that no commit naturally carries is the bookkeeping that rots.
 
 ### 2026-07-30 — worker hosting settled, slice 3 raised as a PR
 
